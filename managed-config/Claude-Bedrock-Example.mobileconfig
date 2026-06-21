@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.ManagedClient.preferences</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadIdentifier</key>
+      <string>org.example.claude.bedrock.managedprefs</string>
+      <key>PayloadUUID</key>
+      <string>00000000-0000-4000-8000-000000000502</string>
+      <key>PayloadDisplayName</key>
+      <string>Claude Desktop Bedrock Managed Preferences</string>
+      <key>PayloadContent</key>
+      <dict>
+        <key>com.anthropic.claudefordesktop</key>
+        <dict>
+          <key>Forced</key>
+          <array>
+            <dict>
+              <key>mcx_preference_settings</key>
+              <dict>
+                <key>inferenceProvider</key>
+                <string>bedrock</string>
+                <key>inferenceCredentialKind</key>
+                <string>interactive</string>
+                <key>inferenceBedrockRegion</key>
+                <string>ap-southeast-2</string>
+                <key>inferenceBedrockSsoStartUrl</key>
+                <string>https://d-xxxxxxxxxx.awsapps.com/start</string>
+                <key>inferenceBedrockSsoRegion</key>
+                <string>ap-southeast-2</string>
+                <key>inferenceBedrockSsoAccountId</key>
+                <string>123456789012</string>
+                <key>inferenceBedrockSsoRoleName</key>
+                <string>BedrockClaudeSonnetUser</string>
+                <key>modelDiscoveryEnabled</key>
+                <string>false</string>
+                <key>inferenceModels</key>
+                <string>[{"name":"au.anthropic.claude-sonnet-4-6","labelOverride":"Claude Sonnet 4.6 (Bedrock AU)"}]</string>
+                <key>disableDeploymentModeChooser</key>
+                <string>true</string>
+                <key>coworkTabEnabled</key>
+                <string>true</string>
+                <key>isClaudeCodeForDesktopEnabled</key>
+                <string>true</string>
+                <key>autoModeEnabled</key>
+                <string>false</string>
+                <key>disabledBuiltinTools</key>
+                <string>["WebSearch"]</string>
+                <key>isLocalDevMcpEnabled</key>
+                <string>false</string>
+                <key>isDesktopExtensionEnabled</key>
+                <string>false</string>
+                <key>isDesktopExtensionSignatureRequired</key>
+                <string>true</string>
+                <key>managedMcpServers</key>
+                <string>[{"name":"Microsoft 365","server":"microsoft365","tenantId":"00000000-0000-4000-8000-000000000000","clientId":"00000000-0000-4000-8000-000000000201","scope":"Mail.Read Mail.Read.Shared Calendars.Read Calendars.Read.Shared Files.Read.All Sites.Read.All Chat.Read OnlineMeetings.Read ChannelMessage.Read.All OnlineMeetingTranscript.Read.All","toolPolicy":{"chat_message_search":"allow","find_meeting_availability":"allow","outlook_calendar_search":"allow","outlook_email_search":"allow","read_resource":"allow","sharepoint_folder_search":"allow","sharepoint_search":"allow"}}]</string>
+                <key>deploymentOrganizationUuid</key>
+                <string>00000000-0000-4000-8000-000000000501</string>
+                <key>disableEssentialTelemetry</key>
+                <string>false</string>
+                <key>disableNonessentialTelemetry</key>
+                <string>true</string>
+                <key>disableNonessentialServices</key>
+                <string>true</string>
+                <key>disableAutoUpdates</key>
+                <string>false</string>
+                <key>autoUpdaterEnforcementHours</key>
+                <string>24</string>
+                <key>inferenceMaxTokensPerWindow</key>
+                <string>200000</string>
+                <key>inferenceTokenWindowHours</key>
+                <string>24</string>
+                <key>banner</key>
+                <string>{"enabled":true,"text":"Claude via Amazon Bedrock - managed by Example Corp","backgroundColor":"#1F2937","textColor":"#FFFFFF"}</string>
+              </dict>
+            </dict>
+          </array>
+        </dict>
+      </dict>
+    </dict>
+  </array>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadIdentifier</key>
+  <string>org.example.claude.bedrock</string>
+  <key>PayloadUUID</key>
+  <string>00000000-0000-4000-8000-000000000503</string>
+  <key>PayloadDisplayName</key>
+  <string>Claude Desktop Bedrock - Example Corp</string>
+  <key>PayloadDescription</key>
+  <string>Managed Claude Desktop 3P configuration for Amazon Bedrock via Entra-backed AWS IAM Identity Center.</string>
+  <key>PayloadOrganization</key>
+  <string>Example Corp / example.com</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+</dict>
+</plist>

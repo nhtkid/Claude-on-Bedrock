@@ -1,0 +1,74 @@
+{
+  "start": "-PT24H",
+  "periodOverride": "inherit",
+  "widgets": [
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 24,
+      "height": 3,
+      "properties": {
+        "markdown": "# Claude Desktop telemetry demo\nCowork events and Claude Code metrics received through authenticated OTLP/HTTP JSON. **Demo identity is the anonymous device-scoped `user.id`; named Entra enrichment is deliberately out of scope.**"
+      }
+    },
+    {
+      "type": "log",
+      "x": 0,
+      "y": 3,
+      "width": 14,
+      "height": 7,
+      "properties": {
+        "region": "ap-southeast-2",
+        "title": "Tokens and estimated cost by device user",
+        "view": "table",
+        "query": "SOURCE '/aws/lambda/claude-otel-demo' | fields user_id, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd | filter event_name = 'api_request' or event_name = 'claude_code.api_request' | stats sum(input_tokens) as input_tokens, sum(output_tokens) as output_tokens, sum(cache_read_tokens) as cache_read_tokens, sum(cache_creation_tokens) as cache_creation_tokens, sum(cost_usd) as estimated_cost_usd by user_id, model | sort estimated_cost_usd desc"
+      }
+    },
+    {
+      "type": "log",
+      "x": 14,
+      "y": 3,
+      "width": 10,
+      "height": 7,
+      "properties": {
+        "region": "ap-southeast-2",
+        "title": "Potential prompt-attack review queue",
+        "view": "table",
+        "query": "SOURCE '/aws/lambda/claude-otel-demo' | fields @timestamp, user_id, session_id, prompt | filter event_name = 'user_prompt' or event_name = 'claude_code.user_prompt' | filter prompt like /[Jj]ailbreak|[Ii]gnore (all|previous)|[Ss]ystem prompt|[Bb]ypass|[Pp]rompt injection/ | sort @timestamp desc | limit 50"
+      }
+    },
+    {
+      "type": "log",
+      "x": 0,
+      "y": 10,
+      "width": 16,
+      "height": 7,
+      "properties": {
+        "region": "ap-southeast-2",
+        "title": "Recent Claude activity",
+        "view": "table",
+        "query": "SOURCE '/aws/lambda/claude-otel-demo' | fields @timestamp, telemetry_signal, event_name, metric_name, user_id, session_id, model, tool_name, success | filter ispresent(telemetry_signal) | sort @timestamp desc | limit 50"
+      }
+    },
+    {
+      "type": "metric",
+      "x": 16,
+      "y": 10,
+      "width": 8,
+      "height": 7,
+      "properties": {
+        "region": "ap-southeast-2",
+        "title": "OTLP receiver health",
+        "view": "timeSeries",
+        "stat": "Sum",
+        "period": 300,
+        "metrics": [
+          ["AWS/Lambda", "Invocations", "FunctionName", "claude-otel-demo", {"label": "Invocations"}],
+          [".", "Errors", ".", ".", {"label": "Errors"}],
+          [".", "Throttles", ".", ".", {"label": "Throttles"}]
+        ]
+      }
+    }
+  ]
+}

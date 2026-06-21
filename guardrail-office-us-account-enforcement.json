@@ -1,0 +1,15 @@
+{
+  "guardrailIdentifier": "mnopqrstuvwx",
+  "guardrailVersion": "1",
+  "selectiveContentGuarding": {
+    "system": "COMPREHENSIVE",
+    "messages": "COMPREHENSIVE"
+  },
+  "modelEnforcement": {
+    "includedModels": [
+      "us.anthropic.claude-sonnet-4-6",
+      "anthropic.claude-sonnet-4-6"
+    ],
+    "excludedModels": []
+  }
+}
