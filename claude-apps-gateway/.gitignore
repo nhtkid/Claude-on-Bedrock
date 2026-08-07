@@ -1,0 +1,15 @@
+# Architecture decision records are kept local to the maintainers' repo, not
+# shipped with the example. Rationale lives inline in the docs and comments.
+/docs/adr/
+# Local-only telemetry test scratch — never shipped with the example.
+/local-test/
+/test-direct-otlp/
+.env
+.venv/
+**/.pytest_cache/
+**/__pycache__/
+*.pyc
+
+# The generic upstream diagram includes deployment tracks intentionally removed
+# from this focused adaptation; the maintained architecture is Mermaid in README.
+/images/architecture.png

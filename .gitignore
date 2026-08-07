@@ -1,0 +1,21 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.cer
+*.key
+*.token
+*secret*
+*credentials*
+rendered/
+dist/
+__pycache__/
+*.pyc
+
+# Local authentication artifacts
+intune-graph-token.json
+azureProfile.json
+.aws/
+
