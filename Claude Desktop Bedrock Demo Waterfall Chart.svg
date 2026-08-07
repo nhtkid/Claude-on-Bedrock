@@ -1,0 +1,199 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="title desc">
+  <title id="title">Claude Desktop with Amazon Bedrock Corporate Demo Waterfall</title>
+  <desc id="desc">A 10 phase waterfall roadmap for setting up Claude Desktop with Amazon Bedrock, Microsoft Entra, Intune, AWS IAM Identity Center, and Microsoft 365 connector.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="0.48" stop-color="#132538"/>
+      <stop offset="1" stop-color="#06251f"/>
+    </linearGradient>
+    <linearGradient id="phaseA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4cc9f0"/>
+      <stop offset="1" stop-color="#2f80ed"/>
+    </linearGradient>
+    <linearGradient id="phaseB" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7bd389"/>
+      <stop offset="1" stop-color="#1f9d55"/>
+    </linearGradient>
+    <linearGradient id="phaseC" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#ef6c00"/>
+    </linearGradient>
+    <linearGradient id="phaseD" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f472b6"/>
+      <stop offset="1" stop-color="#be185d"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.35 0 0 0 0 0.78 0 0 0 0 0.95 0 0 0 0.42 0"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <style>
+      .title { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 54px; font-weight: 760; fill: #f8fafc; letter-spacing: 0; }
+      .subtitle { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 25px; font-weight: 430; fill: #b9c7d8; letter-spacing: 0; }
+      .phaseLabel { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 18px; font-weight: 760; fill: #07111f; letter-spacing: 0; }
+      .phaseTitle { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 25px; font-weight: 760; fill: #f8fafc; letter-spacing: 0; }
+      .phaseText { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 18px; font-weight: 440; fill: #dbe7f3; letter-spacing: 0; }
+      .small { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 15px; font-weight: 520; fill: #9fb0c2; letter-spacing: 0; }
+      .chipText { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 15px; font-weight: 700; fill: #e8f2ff; letter-spacing: 0; }
+      .laneText { font-family: Inter, Segoe UI, Arial, sans-serif; font-size: 17px; font-weight: 700; fill: #c7d5e4; letter-spacing: 0; }
+    </style>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <path d="M0 850 C300 740 520 975 830 845 C1110 728 1340 790 1590 700 C1770 635 1850 630 1920 600 L1920 1080 L0 1080 Z" fill="#071724" opacity="0.72"/>
+  <path d="M118 164 H1802" stroke="#233950" stroke-width="1"/>
+
+  <text x="118" y="96" class="title">Claude Desktop + Amazon Bedrock Demo Roadmap</text>
+  <text x="118" y="139" class="subtitle">Corporate-style lab: Entra identity, Intune managed Windows, AWS IAM Identity Center SSO, Bedrock inference, optional M365 connector</text>
+
+  <g transform="translate(145 205)">
+    <rect x="0" y="0" width="1630" height="92" rx="14" fill="#0d1c2b" stroke="#28455f"/>
+    <text x="28" y="37" class="laneText">Single control plane idea</text>
+    <text x="28" y="67" class="phaseText">One Entra group, Claude-Bedrock-Pilot, controls app deployment, managed configuration, and Bedrock access through SCIM-synced AWS assignments.</text>
+    <g transform="translate(1288 24)">
+      <rect width="302" height="44" rx="22" fill="#102b38" stroke="#3cc5ef"/>
+      <circle cx="25" cy="22" r="8" fill="#7bd389"/>
+      <text x="45" y="28" class="chipText">Minimal, credible enterprise lab</text>
+    </g>
+  </g>
+
+  <g transform="translate(145 360)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseA)"/>
+    <text x="46" y="47" class="phaseLabel">01</text>
+    <text x="26" y="92" class="phaseTitle">Microsoft Base</text>
+    <text x="26" y="128" class="phaseText">Confirm E5 or add</text>
+    <text x="26" y="153" class="phaseText">Business Premium</text>
+    <text x="26" y="184" class="small">User, group, Intune ready</text>
+  </g>
+
+  <g transform="translate(481 470)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseA)"/>
+    <text x="46" y="47" class="phaseLabel">02</text>
+    <text x="26" y="92" class="phaseTitle">Managed Windows</text>
+    <text x="26" y="128" class="phaseText">Entra join Windows 11</text>
+    <text x="26" y="153" class="phaseText">and enroll in Intune</text>
+    <text x="26" y="184" class="small">Device visible in Intune</text>
+  </g>
+
+  <g transform="translate(817 580)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseC)"/>
+    <text x="46" y="47" class="phaseLabel">03</text>
+    <text x="26" y="92" class="phaseTitle">AWS Bedrock</text>
+    <text x="26" y="128" class="phaseText">Choose region and</text>
+    <text x="26" y="153" class="phaseText">Claude model profile</text>
+    <text x="26" y="184" class="small">Inference profile ID recorded</text>
+  </g>
+
+  <g transform="translate(1153 470)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseB)"/>
+    <text x="46" y="47" class="phaseLabel">04</text>
+    <text x="26" y="92" class="phaseTitle">Federated SSO</text>
+    <text x="26" y="128" class="phaseText">Connect IAM Identity</text>
+    <text x="26" y="153" class="phaseText">Center to Entra</text>
+    <text x="26" y="184" class="small">SAML + SCIM group sync</text>
+  </g>
+
+  <g transform="translate(1489 360)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseC)"/>
+    <text x="46" y="47" class="phaseLabel">05</text>
+    <text x="26" y="92" class="phaseTitle">Bedrock Access</text>
+    <text x="26" y="128" class="phaseText">Assign synced group</text>
+    <text x="26" y="153" class="phaseText">to permission set</text>
+    <text x="26" y="184" class="small">Per-user AWS access</text>
+  </g>
+
+  <g transform="translate(145 730)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseD)"/>
+    <text x="46" y="47" class="phaseLabel">06</text>
+    <text x="26" y="92" class="phaseTitle">Claude Config</text>
+    <text x="26" y="128" class="phaseText">Bedrock provider with</text>
+    <text x="26" y="153" class="phaseText">in-app AWS sign-in</text>
+    <text x="26" y="184" class="small">Windows config exported</text>
+  </g>
+
+  <g transform="translate(481 730)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseA)"/>
+    <text x="46" y="47" class="phaseLabel">07</text>
+    <text x="26" y="92" class="phaseTitle">Intune Deploy</text>
+    <text x="26" y="128" class="phaseText">Push Claude app and</text>
+    <text x="26" y="153" class="phaseText">managed registry policy</text>
+    <text x="26" y="184" class="small">Scoped to pilot group</text>
+  </g>
+
+  <g transform="translate(817 730)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseB)"/>
+    <text x="46" y="47" class="phaseLabel">08</text>
+    <text x="26" y="92" class="phaseTitle">Validate Demo</text>
+    <text x="26" y="128" class="phaseText">Launch Claude and sign</text>
+    <text x="26" y="153" class="phaseText">in through Entra-backed AWS</text>
+    <text x="26" y="184" class="small">Prompt returns from Bedrock</text>
+  </g>
+
+  <g transform="translate(1153 730)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseD)"/>
+    <text x="46" y="47" class="phaseLabel">09</text>
+    <text x="26" y="92" class="phaseTitle">M365 Connector</text>
+    <text x="26" y="128" class="phaseText">Optional second chapter:</text>
+    <text x="26" y="153" class="phaseText">consent, app, allowlist</text>
+    <text x="26" y="184" class="small">Can defer until Bedrock works</text>
+  </g>
+
+  <g transform="translate(1489 730)" filter="url(#shadow)">
+    <path d="M0 68 C0 30.4 30.4 0 68 0 H310 C347.6 0 378 30.4 378 68 V152 C378 189.6 347.6 220 310 220 H68 C30.4 220 0 189.6 0 152 Z" fill="#102033" stroke="#35536c"/>
+    <rect x="26" y="26" width="64" height="30" rx="15" fill="url(#phaseB)"/>
+    <text x="46" y="47" class="phaseLabel">10</text>
+    <text x="26" y="92" class="phaseTitle">Record Tutorial</text>
+    <text x="26" y="128" class="phaseText">Show identity, device,</text>
+    <text x="26" y="153" class="phaseText">deployment, and prompt</text>
+    <text x="26" y="184" class="small">End-to-end story captured</text>
+  </g>
+
+  <g fill="none" stroke="#56c7f4" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)">
+    <path d="M523 470 L481 470 C438 470 438 579 481 580 L817 580"/>
+    <path d="M1195 580 L1531 580 C1574 580 1574 471 1531 470"/>
+    <path d="M1867 470 L1867 652 C1867 695 1824 730 1781 730 L523 730"/>
+    <path d="M523 840 L481 840"/>
+    <path d="M859 840 L817 840"/>
+    <path d="M1195 840 L1153 840"/>
+    <path d="M1531 840 L1489 840"/>
+  </g>
+
+  <g>
+    <polygon points="807,580 782,565 782,595" fill="#56c7f4"/>
+    <polygon points="1521,470 1546,455 1546,485" fill="#56c7f4"/>
+    <polygon points="533,730 508,715 508,745" fill="#56c7f4"/>
+    <polygon points="827,840 802,825 802,855" fill="#56c7f4"/>
+    <polygon points="1163,840 1138,825 1138,855" fill="#56c7f4"/>
+    <polygon points="1499,840 1474,825 1474,855" fill="#56c7f4"/>
+  </g>
+
+  <g transform="translate(145 990)">
+    <rect width="1630" height="54" rx="12" fill="#0d1c2b" stroke="#25415a"/>
+    <circle cx="30" cy="27" r="8" fill="#4cc9f0"/>
+    <text x="48" y="33" class="small">Microsoft / Intune</text>
+    <circle cx="220" cy="27" r="8" fill="#7bd389"/>
+    <text x="238" y="33" class="small">Identity / SSO</text>
+    <circle cx="386" cy="27" r="8" fill="#f59e0b"/>
+    <text x="404" y="33" class="small">AWS / Bedrock</text>
+    <circle cx="560" cy="27" r="8" fill="#f472b6"/>
+    <text x="578" y="33" class="small">Claude / Connectors</text>
+    <text x="1030" y="33" class="small">First milestone: Claude Desktop opens on managed Windows and answers using Bedrock via Entra-backed AWS SSO.</text>
+  </g>
+</svg>

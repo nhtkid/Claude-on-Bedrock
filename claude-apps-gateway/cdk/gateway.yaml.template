@@ -1,0 +1,203 @@
+# gateway.yaml.template — Claude apps gateway config for the AWS / Bedrock worked example.
+#
+# This file is COMMITTED. `stamp-config.sh` substitutes the build-time
+# double-at placeholders below with real literal values (from deploy inputs) to
+# produce `gateway.yaml`, which the Dockerfile COPYs into the image. Baking (vs. mounting)
+# for why config is baked into the image on ECS rather than mounted as a secret file.
+#
+# Two kinds of placeholder appear here, and they are resolved at DIFFERENT times:
+#
+#   double-at  (PUBLIC_URL, AWS_REGION, ...) — BUILD time. Replaced by
+#               stamp-config.sh before `docker build`. These are non-secret values
+#               known at deploy and rarely changed (public_url, region, issuer,
+#               client_id, email domains). Baking them means the image is
+#               per-environment by design (baked config = one image per environment).
+#
+#   dollar-brace  ${NAME} — BOOT time. Expanded by the gateway itself when it reads
+#               the file. Used for exactly two categories: secrets (never committed)
+#               and values that don't exist until the deploy creates them (the RDS
+#               endpoint + generated DB credentials). stamp-config.sh leaves these
+#               untouched.
+#
+# Run the gateway with:  claude gateway --config /etc/claude/gateway.yaml
+# Operational log verbosity is the CLAUDE_GATEWAY_LOG_LEVEL env var
+# (info | warn | error; default info). It never affects audit events.
+
+listen:
+  host: 0.0.0.0
+  port: 8080
+  # The externally visible HTTPS origin. The gateway builds its OIDC redirect_uri
+  # and discovery doc ONLY from this — never from X-Forwarded-* (those are
+  # client-spoofable). Must resolve to PRIVATE IPs only on developer machines, or
+  # `/login` rejects it. Here it is the internal ALB's hostname.
+  public_url: @@PUBLIC_URL@@
+  # The ALB terminates TLS (bring-your-own ACM cert), so the gateway speaks plain
+  # HTTP behind it — no `tls:` block. Trust X-Forwarded-For only from the ALB so
+  # real client IPs surface for per-IP rate limits and audit. Set to the ALB
+  # subnet CIDRs (the private-subnet ranges the ALB ENIs live in).
+  # trusted_proxies:
+  #   - 10.0.0.0/8
+
+oidc:
+  # All three below are non-secret, known at deploy, and rarely change → baked.
+  issuer: @@OIDC_ISSUER@@
+  client_id: @@OIDC_CLIENT_ID@@
+  client_secret: ${OIDC_CLIENT_SECRET}   # the one secret in this block (env-injected)
+  allowed_email_domains: [@@ALLOWED_EMAIL_DOMAINS@@]
+  # Entra workforce users commonly have preferred_username even when the
+  # optional email claim is absent. The gateway uses the first present value.
+  email_claim: [email, preferred_username]
+  # This distribution is intentionally Microsoft Entra focused. The Entra
+  # bootstrap creates app roles and emits them in the `roles` claim; the gateway
+  # normalizes that claim into its group/policy context.
+  groups_claim: roles
+  # Entra issuer format: https://login.microsoftonline.com/<tenant-id>/v2.0
+  # The default scopes include offline_access so disabled users lose access no
+  # later than the session TTL when refresh fails.
+
+session:
+  jwt_secret: ${GATEWAY_JWT_SECRET}   # >= 32 bytes, e.g. `openssl rand -base64 32`
+  # Bearer token lifetime. Default 1h is the secure choice: it assumes the IdP
+  # issues refresh tokens (offline_access, in the default scopes), so the CLI
+  # renews silently AND a disabled user loses access within <= 1h on the next
+  # failed refresh.
+  ttl_hours: 1
+
+store:
+  # Credentials are split OUT of the URL (store.username/password take precedence
+  # over any creds in the URL) so they stay in the RDS-generated secret. The host
+  # is a deploy-created fact, so it's an env var, not baked; the db-name is baked.
+  postgres_url: postgres://${DB_HOST}:5432/@@DB_NAME@@?sslmode=require
+  username: ${DB_USER}
+  password: ${DB_PASSWORD}
+  # max_connections: 5   # keep replicas x this below RDS max_connections
+
+upstreams:
+  - provider: bedrock
+    region: @@AWS_REGION@@
+    auth: {}                 # AWS default credential chain → the ECS task role
+    # FIPS / VPC-endpoint override:
+    # base_url: https://bedrock-runtime-fips.@@AWS_REGION@@.amazonaws.com
+  # Additional regions/providers are intentionally absent. They would alter the
+  # AU data-residency and IAM boundary and require a reviewed design change.
+
+telemetry:
+  # Forwards to an ADOT collector sidecar running in the same Fargate task. The
+  # collector receives OTLP on localhost:4318 and relays to CloudWatch's native
+  # OTLP metrics endpoint using SigV4 via the task role — no bearer token or API
+  # key to manage or rotate.
+  # Telemetry turns on only when forward_to AND listen.public_url are both set;
+  # the gateway then pushes OTEL_* env to clients (one-time client approval dialog).
+  forward_to:
+    # No /v1/metrics suffix: the gateway appends the OTLP-standard signal path
+    # itself (like any OTLP HTTP exporter), so a base URL that already ends in
+    # /v1/metrics gets it doubled and 404s — see gotchas.md.
+    - url: http://localhost:4318
+      # Default is metrics-only. Metrics are aggregate counters (tokens, requests,
+      # latency, model, user identity). logs/traces carry sensitive data and should
+      # only be enabled on destinations with appropriate access controls.
+      metrics: true
+
+# Explicit model catalog (see `models:` at the bottom) instead of the built-in
+# one, so every model maps to an Australian geography inference profile and no
+# global or US default can appear. `availableModels` below is the picker allowlist —
+# align it with the models you've enabled access for; enforced server-side at
+# /v1/messages, so a patched client can't bypass it.
+auto_include_builtin_models: false
+managed:
+  policies:
+    # Example group-scoped policy (uncomment + adapt). Specific matches first;
+    # they inherit any key they don't set from the match:{} base below.
+    # - match: { groups: [eng-contractors] }
+    #   cli:
+    #     availableModels: [claude-haiku-4-5]
+    #     enforceAvailableModels: true
+    #     permissions: { allow: [Read, Grep] }
+    #   # Claude Desktop feature gates (see the desktop: note on the base policy below).
+    #   desktop:
+    #     isLocalDevMcpEnabled: false
+    #     disableAutoUpdates: true
+    #     # `enabled: true` is REQUIRED — Desktop's banner.enabled has no default, so a
+    #     # banner with only `text:` renders nothing.
+    #     banner: { enabled: true, text: "Contractor build: internal use only" }
+    # Per-team cost attribution: OTEL_RESOURCE_ATTRIBUTES is stamped on every
+    # OTLP export, so CloudWatch's PromQL layer can group spend/usage by team
+    # (sum by ("@resource.team.id") (...)) same as user.id/user.email already are.
+    # - match: { groups: [team-platform] }
+    #   cli:
+    #     env:
+    #       OTEL_RESOURCE_ATTRIBUTES: "team.id=platform,department=engineering,cost_center=cc-1001"
+    # Catch-all base: matches every authenticated user.
+    - match: {}
+      cli:
+        # Replaced safely at container start from AVAILABLE_MODELS_RAW. The
+        # renderer validates every requested ID against the curated AU catalog
+        # before the gateway parses this file.
+        availableModels: __AVAILABLE_MODELS__
+        enforceAvailableModels: true
+        # CLAUDE DESKTOP, part 1 of 2 (uncomment if you deploy Desktop). Desktop hands
+        # this policy to the embedded Claude Code sessions it launches as PARENT
+        # settings, and Claude Code IGNORES parent settings on a machine with an
+        # admin-deployed managed source unless the WINNING source opts in with this key
+        # — so mirror it in the MDM managed-settings.json (and in any HKLM policy /
+        # macOS plist, which outrank the file). Machines that never sign in to the
+        # gateway get policy from that file alone. Left off by default because it also
+        # lets ANY launching host (Agent SDK app, IDE extension) supply parent settings;
+        # the filter is restrictive-only except for allow rules and sandbox allowlists,
+        # so pair it with the allowManaged*Only locks. See the README.
+        # parentSettingsBehavior: merge
+      #
+      # CLAUDE DESKTOP, part 2 of 2 — the /user/bootstrap opt-in. Presence of a
+      # `desktop` key is what makes the gateway serve Desktop's configuration to this
+      # policy's users; without it /user/bootstrap 404s for everyone (the safe default,
+      # so this stays commented) and Desktop reports it can't fetch its config. Each
+      # request is audited as desktop_bootstrap.serve / .denied. On the match:{} base
+      # layer it opts in every policy that inherits. Requires gateway >= 2.1.203.
+      #
+      # `desktop: {}` on its own is a complete opt-in. The keys below are optional
+      # feature gates with no CLI equivalent; each one omitted keeps Desktop's own
+      # default, and an UNKNOWN key here fails gateway boot. The rest of the response
+      # comes from the cli: block above — availableModels, bare tool-name
+      # permissions.deny entries, sandbox.network.allowedDomains, and an OTLP endpoint
+      # when telemetry.forward_to is set. hooks and scoped rules like Bash(npm *) have
+      # no Desktop equivalent and are dropped.
+      #
+      # Desktop clients need the other half: `bootstrapUrl` set to
+      # <public_url>/user/bootstrap in Claude Desktop's own managed configuration — a
+      # DIFFERENT key from the CLI's forceLoginGatewayUrl.
+      # desktop:
+      #   modelDiscoveryEnabled: false          # rely only on availableModels above
+      #   coworkTabEnabled: true
+      #   isClaudeCodeForDesktopEnabled: true
+      #   isDesktopExtensionEnabled: true
+      #   isDesktopExtensionSignatureRequired: true
+      #   isLocalDevMcpEnabled: false
+      #   disableAutoUpdates: false
+      #   autoUpdaterEnforcementHours: 72
+      #   banner: { enabled: true, text: "Internal gateway build", linkUrl: https://wiki.example.com/claude }
+
+# Enables the private admin console's spend dashboard, limits, and audit API.
+# Authorization is performed by the gateway on every request with the signed-in
+# administrator's own gateway token. No shared admin API key is used.
+admin:
+  admin_groups: ["${GATEWAY_ADMIN_ROLE}"]
+  blocked_message: "Contact your Claude Gateway administrator to request a higher limit."
+#
+# Curated Australian geography model catalog. `auto_include_builtin_models: false`
+# prevents a new built-in/global profile from becoming available implicitly. Confirm
+# these exact IDs in the target account before deployment with
+# `aws bedrock list-inference-profiles --region ap-southeast-2`.
+#
+models:
+  - id: claude-opus-4-8
+    label: Claude Opus 4.8
+    upstream_model:
+      bedrock: au.anthropic.claude-opus-4-8
+  - id: claude-sonnet-5
+    label: Claude Sonnet 5
+    upstream_model:
+      bedrock: au.anthropic.claude-sonnet-5
+  - id: claude-haiku-4-5
+    label: Claude Haiku 4.5
+    upstream_model:
+      bedrock: au.anthropic.claude-haiku-4-5-20251001-v1:0

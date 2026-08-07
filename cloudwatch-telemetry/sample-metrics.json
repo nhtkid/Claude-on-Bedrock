@@ -1,0 +1,38 @@
+{
+  "resourceMetrics": [
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "claude-code"}},
+          {"key": "deployment.environment", "value": {"stringValue": "demo"}}
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "scope": {"name": "com.anthropic.claude_code"},
+          "metrics": [
+            {
+              "name": "claude_code.token.usage",
+              "unit": "tokens",
+              "sum": {
+                "aggregationTemporality": 1,
+                "isMonotonic": true,
+                "dataPoints": [
+                  {
+                    "asInt": "1250",
+                    "attributes": [
+                      {"key": "user.id", "value": {"stringValue": "demo-device-user"}},
+                      {"key": "session.id", "value": {"stringValue": "demo-code-session-001"}},
+                      {"key": "model", "value": {"stringValue": "claude-sonnet-4-6"}},
+                      {"key": "type", "value": {"stringValue": "input"}}
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
