@@ -63,7 +63,20 @@ The design deliberately separates three concerns:
 - Support centralized policy, usage limits, safety controls, and operational telemetry.
 - Provide reusable examples without publishing organization-specific identifiers or credentials.
 
-Non-goals include unrestricted model access, a production-grade LLM gateway, mobile enrollment, and Outlook Bedrock Direct support.
+Non-goals include unrestricted model access, mobile enrollment, and Outlook Bedrock Direct support. The Apps Gateway subproject is a deployable reference baseline; it still requires organization-specific production review and live validation.
+
+## Two supported access patterns
+
+This repository now keeps the original direct-Bedrock design and the Apps Gateway
+design as alternatives:
+
+| Pattern | End-user identity | Best fit |
+|---|---|---|
+| Direct Bedrock | IAM Identity Center temporary AWS credentials | Managed clients that can hold an AWS session |
+| Apps Gateway | Entra OIDC gateway token; no end-user AWS identity | Central policy, spend controls, telemetry and private admin UI |
+
+The shared VPN/private-network prerequisite remains useful for the gateway pattern.
+The gateway deployment imports that network rather than creating it.
 
 ## Identity and request flows
 
@@ -158,6 +171,7 @@ For production, prefer an enterprise OpenTelemetry collector or gateway, encrypt
 | `intune-windows/` | Policy application, detection, platform enablement, and upload helpers |
 | `office-addin-bedrock/` | Office manifest examples, IAM trust/invoke policy shapes, rollout runbook |
 | `cloudwatch-telemetry/` | Optional telemetry ingestion demo and dashboard |
+| `claude-apps-gateway/` | Redeployable Entra OIDC + private ECS gateway/admin-console baseline |
 | `guardrail-*.json` | Guardrail creation, enforcement, and harmless test payload examples |
 | `setup-intune-*.ps1` | Intune baseline automation examples |
 | `Claude Desktop Bedrock High Level Deployment Guide.md` | Deployment and validation walkthrough |
