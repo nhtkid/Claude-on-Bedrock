@@ -5,6 +5,9 @@
 /local-test/
 /test-direct-otlp/
 .env
+.deployment-state.json
+deployment-summary.json
+.cleanup-archive/
 .venv/
 **/.pytest_cache/
 **/__pycache__/

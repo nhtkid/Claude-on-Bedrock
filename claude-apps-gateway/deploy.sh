@@ -7,23 +7,72 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${CONFIG_FILE:-${ROOT_DIR}/.env}"
 CDK_DIR="${ROOT_DIR}/cdk"
+STATE_FILE="${STATE_FILE:-${ROOT_DIR}/.deployment-state.json}"
+SUMMARY_FILE="${SUMMARY_FILE:-${ROOT_DIR}/deployment-summary.json}"
+STACK_NAME="ClaudeGatewayStack"
+LIFECYCLE_LIB="${ROOT_DIR}/scripts/deployment-state.sh"
+SUMMARY_WRITER="${ROOT_DIR}/scripts/write-deployment-summary.sh"
+
+FAILURE_REASON=""
+CURRENT_PHASE="workstation-precheck"
+DEPLOYMENT_COMPLETE=false
+TEMPORARY_RELEASE=""
+CONFIG_CREATED_BY_DEPLOYER=false
 
 info() { printf '==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
-die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+die() { FAILURE_REASON="$*"; printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+explain() { printf '\n%s\n' "$*"; }
 
 PREREQUISITE_CHECKER="${ROOT_DIR}/scripts/check-prerequisites.sh"
 [[ -f "${PREREQUISITE_CHECKER}" ]] || die "Missing prerequisite checker: ${PREREQUISITE_CHECKER}"
 bash "${PREREQUISITE_CHECKER}"
 
+[[ -f "${LIFECYCLE_LIB}" ]] || die "Missing deployment lifecycle helper: ${LIFECYCLE_LIB}"
+# shellcheck disable=SC1090
+source "${LIFECYCLE_LIB}"
+
 if [[ ! -f "${CONFIG_FILE}" ]]; then
   cp "${ROOT_DIR}/.env.example" "${CONFIG_FILE}"
   chmod 600 "${CONFIG_FILE}"
+  CONFIG_CREATED_BY_DEPLOYER=true
   info "Created ${CONFIG_FILE}; the wizard will fill non-secret values."
 fi
 
 # shellcheck disable=SC1090
 source "${CONFIG_FILE}"
+
+deployment_state_start "${STATE_FILE}" "${STACK_NAME}" "${CONFIG_FILE}"
+if [[ "${CONFIG_CREATED_BY_DEPLOYER}" == "true" ]]; then
+  deployment_state_record_local_config "${STATE_FILE}" true
+fi
+
+finish_run() {
+  local status=$?
+  trap - EXIT INT TERM
+  if [[ -n "${TEMPORARY_RELEASE}" && -d "${TEMPORARY_RELEASE}" \
+      && "$(basename "${TEMPORARY_RELEASE}")" == claude-gateway-release.* ]]; then
+    rm -rf "${TEMPORARY_RELEASE}"
+  fi
+  if [[ "${DEPLOYMENT_COMPLETE}" == "true" && "${status}" -eq 0 ]]; then
+    deployment_state_finish "${STATE_FILE}" succeeded
+    CONFIG_FILE="${CONFIG_FILE}" STATE_FILE="${STATE_FILE}" SUMMARY_FILE="${SUMMARY_FILE}" \
+      "${SUMMARY_WRITER}" succeeded || true
+  else
+    [[ -n "${FAILURE_REASON}" ]] || FAILURE_REASON="Deployment stopped during ${CURRENT_PHASE}."
+    deployment_state_finish "${STATE_FILE}" failed "${FAILURE_REASON}"
+    CONFIG_FILE="${CONFIG_FILE}" STATE_FILE="${STATE_FILE}" SUMMARY_FILE="${SUMMARY_FILE}" \
+      "${SUMMARY_WRITER}" failed || true
+    printf '\nThe run can be corrected and resumed with ./deploy.sh.\n' >&2
+    printf 'To remove everything created by this deployment, run ./destroy.sh --all-created\n' >&2
+  fi
+  exit "${status}"
+}
+handle_interrupt() { FAILURE_REASON="Deployment interrupted by the operator during ${CURRENT_PHASE}."; exit 130; }
+handle_termination() { FAILURE_REASON="Deployment terminated during ${CURRENT_PHASE}."; exit 143; }
+trap finish_run EXIT
+trap handle_interrupt INT
+trap handle_termination TERM
 
 save_value() {
   local key="$1" value="$2" rendered temporary
@@ -40,12 +89,17 @@ save_value() {
 }
 
 prompt_required() {
-  local variable="$1" label="$2" default_value="${3:-}" current answer
+  local variable="$1" label="$2" default_value="${3:-}" help_text="${4:-}" example="${5:-}" current answer
   current="${!variable:-}"
-  if [[ -n "${current}" ]]; then return; fi
+  if [[ -n "${current}" ]]; then
+    info "Using ${label}: ${current}"
+    return
+  fi
   if [[ "${NON_INTERACTIVE:-false}" == "true" ]]; then
     die "${variable} is required in ${CONFIG_FILE}"
   fi
+  [[ -n "${help_text}" ]] && explain "${help_text}"
+  [[ -n "${example}" ]] && printf 'Example: %s\n' "${example}"
   if [[ -n "${default_value}" ]]; then
     read -r -p "${label} [${default_value}]: " answer
     answer="${answer:-${default_value}}"
@@ -59,15 +113,61 @@ prompt_required() {
 }
 
 prompt_optional() {
-  local variable="$1" label="$2" current answer
+  local variable="$1" label="$2" help_text="${3:-}" example="${4:-}" current answer
   current="${!variable:-}"
-  if [[ -n "${current}" || "${NON_INTERACTIVE:-false}" == "true" ]]; then return; fi
-  read -r -p "${label} (leave blank to skip): " answer
+  if [[ -n "${current}" ]]; then
+    info "Using ${label}: ${current}"
+    return
+  fi
+  [[ "${NON_INTERACTIVE:-false}" == "true" ]] && return
+  [[ -n "${help_text}" ]] && explain "${help_text}"
+  [[ -n "${example}" ]] && printf 'Example: %s\n' "${example}"
+  read -r -p "${label} (optional; press Return for none): " answer
   if [[ -n "${answer}" ]]; then
     printf -v "${variable}" '%s' "${answer}"
     export "${variable}"
     save_value "${variable}" "${answer}"
   fi
+}
+
+select_aws_profile() {
+  local profiles default_profile answer profile
+  if [[ -n "${AWS_PROFILE:-}" ]]; then
+    info "Using AWS CLI profile from ${CONFIG_FILE}: ${AWS_PROFILE}"
+    return
+  fi
+  profiles="$(aws configure list-profiles 2>/dev/null || true)"
+  if [[ -z "${profiles}" ]]; then
+    explain "No AWS CLI profile was found. This deployment needs a non-root AWS role with permission to create the documented resources."
+    printf 'Recommended: run `aws configure sso` for your organization, then rerun ./deploy.sh.\n'
+    die "No AWS CLI profile is configured. Static root or long-lived access keys are not accepted by this wizard."
+  fi
+  explain "Choose an existing AWS CLI profile for the account and deployment role. This is the name shown in ~/.aws/config, not an AWS username or a new name."
+  printf 'Detected profiles:\n'
+  while IFS= read -r profile; do printf '  - %s\n' "${profile}"; done <<< "${profiles}"
+  default_profile="$(printf '%s\n' "${profiles}" | awk '$0=="default"{print;exit}')"
+  [[ -n "${default_profile}" ]] || default_profile="$(printf '%s\n' "${profiles}" | head -n 1)"
+  if [[ "${NON_INTERACTIVE:-false}" == "true" ]]; then
+    die "Set AWS_PROFILE in ${CONFIG_FILE}; detected profiles: $(printf '%s' "${profiles}" | tr '\n' ' ')"
+  fi
+  read -r -p "AWS CLI profile [${default_profile}]: " answer
+  AWS_PROFILE="${answer:-${default_profile}}"
+  printf '%s\n' "${profiles}" | grep -Fxq "${AWS_PROFILE}" \
+    || die "AWS CLI profile '${AWS_PROFILE}' was not found. Available profiles: $(printf '%s' "${profiles}" | tr '\n' ' ')"
+  export AWS_PROFILE
+  save_value AWS_PROFILE "${AWS_PROFILE}"
+}
+
+ensure_aws_session() {
+  if aws sts get-caller-identity >/dev/null 2>&1; then return; fi
+  if [[ -n "${AWS_PROFILE:-}" ]] \
+      && { [[ -n "$(aws configure get sso_session --profile "${AWS_PROFILE}" 2>/dev/null || true)" ]] \
+        || [[ -n "$(aws configure get sso_start_url --profile "${AWS_PROFILE}" 2>/dev/null || true)" ]]; }; then
+    info "The IAM Identity Center session is missing or expired; starting AWS sign-in for ${AWS_PROFILE}."
+    aws sso login --profile "${AWS_PROFILE}"
+  fi
+  aws sts get-caller-identity >/dev/null 2>&1 \
+    || die "AWS authentication failed. Sign in to profile '${AWS_PROFILE:-default credential chain}' and rerun ./deploy.sh."
 }
 
 confirm() {
@@ -77,31 +177,129 @@ confirm() {
   [[ "${answer}" =~ ^[Yy]$ ]] || die "Deployment cancelled."
 }
 
-prompt_optional AWS_PROFILE "AWS CLI profile for deployment"
-prompt_required AWS_REGION "AWS deployment region" "ap-southeast-2"
-prompt_required GATEWAY_NAME "Resource name prefix" "claude-gateway"
-prompt_required ENTRA_TENANT_ID "Microsoft Entra tenant ID"
-prompt_required ENTRA_APP_NAME "Entra application name" "Claude Apps Gateway"
-prompt_required GATEWAY_HOSTNAME "Private gateway hostname"
-prompt_required ADMIN_HOSTNAME "Private admin-console hostname"
-prompt_required HOSTED_ZONE_ID "Route 53 private hosted-zone ID"
-prompt_required HOSTED_ZONE_NAME "Route 53 private hosted-zone name"
-prompt_required CERT_ARN "ACM certificate ARN covering both hostnames"
-prompt_required ALLOWED_EMAIL_DOMAINS "Allowed email domains (comma-separated)"
-prompt_required VPC_ID "Existing VPC ID"
-prompt_required VPC_CIDR "Existing VPC CIDR"
-prompt_required AVAILABILITY_ZONES "Two Availability Zones (comma-separated)"
-prompt_required APP_SUBNET_IDS "Two private application subnet IDs (comma-separated)"
-prompt_required DB_SUBNET_IDS "Two isolated database subnet IDs (comma-separated)"
-if [[ "${CREATE_VPC_ENDPOINTS:-true}" == "true" ]]; then
-  prompt_required APP_SUBNET_ROUTE_TABLE_IDS "Application route-table IDs (one or two, comma-separated)"
+CURRENT_PHASE="aws-authentication"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
+select_aws_profile
+prompt_required AWS_REGION "AWS deployment region" "ap-southeast-2" \
+  "Provide the AWS Region where the gateway resources and AU Bedrock endpoint will run. This focused baseline currently supports Sydney only." \
+  "ap-southeast-2"
+export AWS_REGION AWS_DEFAULT_REGION="${AWS_REGION}"
+[[ -n "${AWS_PROFILE:-}" ]] && export AWS_PROFILE
+ensure_aws_session
+ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+CALLER_ARN="$(aws sts get-caller-identity --query Arn --output text)"
+[[ "${CALLER_ARN}" != *:root ]] \
+  || die "The selected profile is authenticated as the AWS account root user. Configure a named administrative role/profile (preferably through IAM Identity Center) and rerun; root deployment is intentionally blocked."
+deployment_state_record_aws "${STATE_FILE}" "${ACCOUNT_ID}" "${AWS_REGION}" "${CALLER_ARN}" "${AWS_PROFILE:-}"
+info "Authenticated to AWS account ${ACCOUNT_ID} as ${CALLER_ARN}."
+
+CURRENT_PHASE="aws-network-prerequisites"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
+prompt_required GATEWAY_NAME "resource name prefix" "claude-gateway" \
+  "Choose a short lowercase prefix used to name the CloudFormation, ECS, ECR, log and secret resources." \
+  "claude-gateway"
+
+if [[ -z "${VPC_ID:-}" && "${NON_INTERACTIVE:-false}" != "true" ]]; then
+  explain "Choose the existing VPC that already has private access such as AWS Client VPN. The deployer imports this VPC; it does not delete it during cleanup."
+  aws ec2 describe-vpcs --query 'Vpcs[].{VpcId:VpcId,Cidr:CidrBlock,Name:Tags[?Key==`Name`]|[0].Value}' --output table
 fi
-prompt_optional CLIENT_VPN_SECURITY_GROUP_ID "Security group attached to AWS Client VPN associations (preferred)"
+prompt_required VPC_ID "existing VPC ID" "" "Enter the VPC ID containing the private application/database subnets and VPN association." "vpc-0123456789abcdef0"
+VPC_CIDR="$(aws ec2 describe-vpcs --vpc-ids "${VPC_ID}" --query 'Vpcs[0].CidrBlock' --output text 2>/dev/null)" \
+  || die "VPC ${VPC_ID} was not found in account ${ACCOUNT_ID}, region ${AWS_REGION}."
+[[ -n "${VPC_CIDR}" && "${VPC_CIDR}" != "None" ]] || die "Could not read the CIDR for VPC ${VPC_ID}."
+save_value VPC_CIDR "${VPC_CIDR}"
+
+if [[ -z "${APP_SUBNET_IDS:-}" || -z "${DB_SUBNET_IDS:-}" ]]; then
+  explain "The gateway needs two private application subnets for ECS/ALB and two separate isolated database subnets for RDS, spanning two Availability Zones."
+  aws ec2 describe-subnets --filters "Name=vpc-id,Values=${VPC_ID}" \
+    --query 'Subnets[].{SubnetId:SubnetId,AZ:AvailabilityZone,CIDR:CidrBlock,PublicIP:MapPublicIpOnLaunch,Tier:Tags[?Key==`Tier`]|[0].Value,Name:Tags[?Key==`Name`]|[0].Value}' --output table
+fi
+prompt_required APP_SUBNET_IDS "two private application subnet IDs (comma-separated)" "" \
+  "Provide the two subnets where the internal load balancer and ECS tasks will run. They require outbound HTTPS to Microsoft Entra through NAT or another managed egress path." \
+  "subnet-aaa,subnet-bbb"
+prompt_required DB_SUBNET_IDS "two isolated database subnet IDs (comma-separated)" "" \
+  "Provide two different private subnets for PostgreSQL. They must not have an internet default route." \
+  "subnet-ccc,subnet-ddd"
+APP_SUBNET_IDS="$(printf '%s' "${APP_SUBNET_IDS}" | tr -d '[:space:]')"
+DB_SUBNET_IDS="$(printf '%s' "${DB_SUBNET_IDS}" | tr -d '[:space:]')"
+IFS=',' read -r -a SELECTED_APP_SUBNETS <<< "${APP_SUBNET_IDS}"
+IFS=',' read -r -a SELECTED_DB_SUBNETS <<< "${DB_SUBNET_IDS}"
+AVAILABILITY_ZONES="$(aws ec2 describe-subnets \
+  --subnet-ids "${SELECTED_APP_SUBNETS[@]}" "${SELECTED_DB_SUBNETS[@]}" \
+  --query 'Subnets[].AvailabilityZone' --output text | tr '\t' '\n' | sort -u | paste -sd, -)"
+[[ "$(printf '%s' "${AVAILABILITY_ZONES}" | awk -F, '{print NF}')" -eq 2 ]] \
+  || die "The four selected subnets must span exactly two Availability Zones."
+save_value AVAILABILITY_ZONES "${AVAILABILITY_ZONES}"
+info "Derived Availability Zones from the selected subnets: ${AVAILABILITY_ZONES}"
+prompt_optional CLIENT_VPN_SECURITY_GROUP_ID "AWS Client VPN security group ID" \
+  "Preferred: provide the security group attached to the Client VPN endpoint/associations so the internal ALB accepts VPN traffic without relying on client source addresses." \
+  "sg-0123456789abcdef0"
 if [[ -z "${CLIENT_VPN_SECURITY_GROUP_ID:-}" ]]; then
-  prompt_required INGRESS_CIDR "Private network ingress CIDR"
+  prompt_required INGRESS_CIDR "private network ingress CIDR" "" \
+    "If you are not using an AWS Client VPN security group, provide the private source CIDR that should reach the internal ALB." \
+    "10.20.0.0/16"
 fi
-prompt_optional ENTRA_USER_GROUP_ID "Entra group object ID for gateway users"
-prompt_optional ENTRA_ADMIN_GROUP_ID "Entra group object ID for gateway administrators"
+
+PRIVATE_ZONES="$(aws route53 list-hosted-zones --query 'HostedZones[?Config.PrivateZone==`true`].[Id,Name]' --output text)"
+[[ -n "${PRIVATE_ZONES}" ]] || die "No Route 53 private hosted zone exists. Create one under a domain you control (for example, internal.example.com), associate it with VPC ${VPC_ID}, provision an ACM certificate covering the planned gateway/admin names, then rerun."
+if [[ -z "${HOSTED_ZONE_ID:-}" ]]; then
+  explain "Choose the existing Route 53 private hosted zone associated with ${VPC_ID}. The deployment will create only the gateway and admin alias records inside it."
+  printf '%s\n' "${PRIVATE_ZONES}" | awk '{printf "  - %s  %s\n",$1,$2}'
+fi
+ZONE_COUNT="$(printf '%s\n' "${PRIVATE_ZONES}" | awk 'NF{count++} END{print count+0}')"
+ZONE_DEFAULT=""
+[[ "${ZONE_COUNT}" -eq 1 ]] && ZONE_DEFAULT="$(printf '%s\n' "${PRIVATE_ZONES}" | awk 'NF{print $1;exit}')"
+prompt_required HOSTED_ZONE_ID "Route 53 private hosted-zone ID" "${ZONE_DEFAULT}" \
+  "Enter the zone ID shown above. This is not the public DNS zone used for ACM validation." \
+  "Z0123456789ABCDEF"
+ZONE_JSON="$(aws route53 get-hosted-zone --id "${HOSTED_ZONE_ID}" 2>/dev/null)" \
+  || die "Route 53 hosted zone ${HOSTED_ZONE_ID} was not found."
+HOSTED_ZONE_NAME="$(printf '%s' "${ZONE_JSON}" | jq -r '.HostedZone.Name | rtrimstr(".")')"
+ZONE_PRIVATE="$(printf '%s' "${ZONE_JSON}" | jq -r '.HostedZone.Config.PrivateZone')"
+ZONE_VPC_MATCH="$(printf '%s' "${ZONE_JSON}" | jq -r --arg vpc "${VPC_ID}" '[.VPCs[]? | select(.VPCId==$vpc)] | length')"
+[[ "${ZONE_PRIVATE}" == "true" ]] || die "Hosted zone ${HOSTED_ZONE_ID} is not private. Select a private hosted zone."
+[[ "${ZONE_VPC_MATCH}" -gt 0 ]] \
+  || die "Private hosted zone ${HOSTED_ZONE_ID} is not associated with VPC ${VPC_ID}. Associate it with the selected VPC, then rerun."
+save_value HOSTED_ZONE_NAME "${HOSTED_ZONE_NAME}"
+
+prompt_required GATEWAY_HOSTNAME "private gateway hostname" "gateway.${HOSTED_ZONE_NAME}" \
+  "Choose the full private DNS name developers will use for Claude login. Enter a hostname only—no https:// prefix. The deployment creates its alias record in the selected private zone." \
+  "gateway.${HOSTED_ZONE_NAME}"
+prompt_required ADMIN_HOSTNAME "private admin-console hostname" "admin.${HOSTED_ZONE_NAME}" \
+  "Choose a different full private DNS name for the administration interface. It will resolve to the same internal load balancer and remain reachable only through the private network." \
+  "admin.${HOSTED_ZONE_NAME}"
+
+ISSUED_CERTS="$(aws acm list-certificates --certificate-statuses ISSUED \
+  --query 'CertificateSummaryList[].[CertificateArn,DomainName]' --output text)"
+[[ -n "${ISSUED_CERTS}" ]] || die "No issued ACM certificate exists in ${AWS_REGION}. Request or import one that covers ${GATEWAY_HOSTNAME} and ${ADMIN_HOSTNAME}, then rerun."
+if [[ -z "${CERT_ARN:-}" ]]; then
+  explain "Choose an issued ACM certificate in ${AWS_REGION} that covers both private hostnames (either both SANs or a matching one-level wildcard)."
+  printf '%s\n' "${ISSUED_CERTS}" | awk '{printf "  - %s  %s\n",$1,$2}'
+fi
+CERT_DEFAULT=""
+[[ "$(printf '%s\n' "${ISSUED_CERTS}" | awk 'NF{count++} END{print count+0}')" -eq 1 ]] \
+  && CERT_DEFAULT="$(printf '%s\n' "${ISSUED_CERTS}" | awk 'NF{print $1;exit}')"
+prompt_required CERT_ARN "ACM certificate ARN" "${CERT_DEFAULT}" \
+  "Provide the ARN of the issued certificate covering both gateway names. The existing VPN certificate normally does not cover these names." \
+  "arn:aws:acm:ap-southeast-2:123456789012:certificate/…"
+
+CURRENT_PHASE="entra-configuration"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
+prompt_required ENTRA_TENANT_ID "Microsoft Entra tenant ID" "" \
+  "Provide the Directory (tenant) ID for the Entra organization whose users will sign in. Find it in Entra admin center > Identity > Overview. This is a GUID, not the tenant name or domain." \
+  "00000000-0000-0000-0000-000000000000"
+prompt_required ENTRA_APP_NAME "Entra application display name" "Claude Apps Gateway" \
+  "Choose the friendly name administrators will see for the dedicated OIDC app registration and enterprise application." \
+  "Claude Apps Gateway"
+prompt_required ALLOWED_EMAIL_DOMAINS "allowed user email domains (comma-separated)" "" \
+  "Only Entra users whose email/login domain matches this list may sign in through the gateway." \
+  "example.com"
+prompt_optional ENTRA_USER_GROUP_ID "Entra gateway-user group object ID" \
+  "Optional but recommended. Provide the Object ID of the Entra group that should receive the ClaudeGateway.User app role." \
+  "11111111-1111-1111-1111-111111111111"
+prompt_optional ENTRA_ADMIN_GROUP_ID "Entra gateway-administrator group object ID" \
+  "Optional but recommended. Provide the Object ID of the Entra group that should receive the ClaudeGateway.Admin app role." \
+  "22222222-2222-2222-2222-222222222222"
 
 AWS_REGION="${AWS_REGION:-ap-southeast-2}"
 CLAUDE_VERSION="${CLAUDE_VERSION:-2.1.218}"
@@ -125,6 +323,13 @@ done
 [[ "${GATEWAY_HOSTNAME}" != "${ADMIN_HOSTNAME}" ]] || die "Gateway and admin hostnames must be different."
 [[ "${GATEWAY_NAME}" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] \
   || die "GATEWAY_NAME must be 1-63 lowercase letters, numbers, hyphens or underscores."
+GUID_PATTERN='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+[[ "${ENTRA_TENANT_ID}" =~ ${GUID_PATTERN} ]] \
+  || die "ENTRA_TENANT_ID must be the Directory (tenant) ID in GUID format."
+for group_id in "${ENTRA_USER_GROUP_ID:-}" "${ENTRA_ADMIN_GROUP_ID:-}"; do
+  [[ -z "${group_id}" || "${group_id}" =~ ${GUID_PATTERN} ]] \
+    || die "Entra group object IDs must be GUIDs."
+done
 for hostname_value in "${GATEWAY_HOSTNAME}" "${ADMIN_HOSTNAME}"; do
   [[ "${hostname_value}" != *://* && "${hostname_value}" == *."${HOSTED_ZONE_NAME%.}" ]] \
     || die "Hostname ${hostname_value} must be a name beneath ${HOSTED_ZONE_NAME%.}, without a URL scheme."
@@ -137,23 +342,6 @@ for email_domain in "${EMAIL_DOMAIN_ARRAY[@]}"; do
       && "${email_domain}" == *.* && "${email_domain}" != *..* ]] \
     || die "Invalid allowed email domain: ${email_domain}"
 done
-
-if ! aws sts get-caller-identity >/dev/null 2>&1; then
-  if [[ -n "${AWS_PROFILE:-}" ]]; then
-    info "AWS session is missing or expired; starting IAM Identity Center login."
-    aws sso login --profile "${AWS_PROFILE}"
-  else
-    die "AWS authentication is required. Configure AWS CLI credentials or set AWS_PROFILE and rerun."
-  fi
-fi
-ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-CALLER_ARN="$(aws sts get-caller-identity --query Arn --output text)"
-
-AZ_TENANT="$(az account show --query tenantId --output tsv 2>/dev/null || true)"
-if [[ "${AZ_TENANT}" != "${ENTRA_TENANT_ID}" ]]; then
-  info "Starting Microsoft Entra device-code login for tenant ${ENTRA_TENANT_ID}."
-  az login --tenant "${ENTRA_TENANT_ID}" --allow-no-subscriptions --use-device-code >/dev/null
-fi
 
 info "Validating the existing AWS network contract."
 ACTUAL_VPC_CIDR="$(aws ec2 describe-vpcs --vpc-ids "${VPC_ID}" --query 'Vpcs[0].CidrBlock' --output text)"
@@ -227,11 +415,11 @@ APP_EFFECTIVE_ROUTE_TABLES=()
 for subnet_id in "${APP_SUBNET_ARRAY[@]}"; do
   effective_id="$(effective_route_table "${subnet_id}")"
   APP_EFFECTIVE_ROUTE_TABLES+=( "${effective_id}" )
-  default_routes="$(aws ec2 describe-route-tables --route-table-ids "${effective_id}" \
-    --query "length(RouteTables[0].Routes[?DestinationCidrBlock=='0.0.0.0/0' && State=='active'])" --output text)"
-  if [[ "${default_routes}" -eq 0 ]]; then
-    warn "Application subnet ${subnet_id} has no active IPv4 default route; confirm Entra HTTPS egress through an explicit proxy."
-  fi
+  default_route="$(aws ec2 describe-route-tables --route-table-ids "${effective_id}" \
+    --query "RouteTables[0].Routes[?DestinationCidrBlock=='0.0.0.0/0' && State=='active'] | [0]" --output json)"
+  printf '%s' "${default_route}" | jq -e \
+    '(.NatGatewayId // .TransitGatewayId // .NetworkInterfaceId // .InstanceId // .VpcPeeringConnectionId) != null' >/dev/null \
+    || die "Application subnet ${subnet_id} has no usable managed IPv4 egress route. Claude Apps Gateway must reach Microsoft Entra over HTTPS. Add NAT, Transit Gateway, or an approved egress appliance in the network prerequisite, then rerun."
 done
 for subnet_id in "${DB_SUBNET_ARRAY[@]}"; do
   effective_id="$(effective_route_table "${subnet_id}")"
@@ -242,6 +430,9 @@ for subnet_id in "${DB_SUBNET_ARRAY[@]}"; do
 done
 
 if [[ "${CREATE_VPC_ENDPOINTS}" == "true" ]]; then
+  APP_SUBNET_ROUTE_TABLE_IDS="$(printf '%s\n' "${APP_EFFECTIVE_ROUTE_TABLES[@]}" | awk '!seen[$0]++' | paste -sd, -)"
+  save_value APP_SUBNET_ROUTE_TABLE_IDS "${APP_SUBNET_ROUTE_TABLE_IDS}"
+  info "Derived application route table IDs: ${APP_SUBNET_ROUTE_TABLE_IDS}"
   IFS=',' read -r -a ROUTE_TABLE_ARRAY <<< "${APP_SUBNET_ROUTE_TABLE_IDS}"
   [[ "${#ROUTE_TABLE_ARRAY[@]}" -ge 1 && "${#ROUTE_TABLE_ARRAY[@]}" -le 2 ]] \
     || die "One or two application route-table IDs are required."
@@ -249,14 +440,6 @@ if [[ "${CREATE_VPC_ENDPOINTS}" == "true" ]]; then
     route_table_vpc="$(aws ec2 describe-route-tables --route-table-ids "${route_table_id}" \
       --query 'RouteTables[0].VpcId' --output text)"
     [[ "${route_table_vpc}" == "${VPC_ID}" ]] || die "Route table ${route_table_id} is not in VPC ${VPC_ID}."
-  done
-  for effective_id in "${APP_EFFECTIVE_ROUTE_TABLES[@]}"; do
-    route_table_found=false
-    for configured_id in "${ROUTE_TABLE_ARRAY[@]}"; do
-      [[ "${effective_id}" == "${configured_id}" ]] && route_table_found=true
-    done
-    [[ "${route_table_found}" == "true" ]] \
-      || die "APP_SUBNET_ROUTE_TABLE_IDS does not include effective application route table ${effective_id}."
   done
 fi
 
@@ -293,6 +476,7 @@ certificate_covers() {
 }
 certificate_covers "${GATEWAY_HOSTNAME}" || die "ACM certificate does not cover ${GATEWAY_HOSTNAME}."
 certificate_covers "${ADMIN_HOSTNAME}" || die "ACM certificate does not cover ${ADMIN_HOSTNAME}."
+deployment_state_record_prerequisites "${STATE_FILE}" "${VPC_ID}" "${HOSTED_ZONE_ID}" "${CERT_ARN}"
 
 profile_for_model() {
   case "$1" in
@@ -311,6 +495,12 @@ for model_id in "${ENABLED_MODEL_ARRAY[@]}"; do
     || die "Bedrock inference profile is unavailable in ${AWS_REGION}: ${profile_id}"
 done
 
+AZ_TENANT="$(az account show --query tenantId --output tsv 2>/dev/null || true)"
+if [[ "${AZ_TENANT}" != "${ENTRA_TENANT_ID}" ]]; then
+  info "AWS prerequisites passed. Starting Microsoft Entra device-code login for tenant ${ENTRA_TENANT_ID}."
+  az login --tenant "${ENTRA_TENANT_ID}" --allow-no-subscriptions --use-device-code >/dev/null
+fi
+
 printf '\nDeployment summary\n'
 printf '  AWS caller:       %s\n' "${CALLER_ARN}"
 printf '  AWS account:      %s (%s)\n' "${ACCOUNT_ID}" "${AWS_REGION}"
@@ -320,6 +510,8 @@ printf '  Gateway:          https://%s\n' "${GATEWAY_HOSTNAME}"
 printf '  Admin console:    https://%s\n' "${ADMIN_HOSTNAME}"
 printf '  Retain data:      %s\n\n' "${RETAIN_DATA}"
 confirm "Create/update the Entra application and deploy this AWS environment?"
+CURRENT_PHASE="entra-application"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
 
 OIDC_ISSUER="https://login.microsoftonline.com/${ENTRA_TENANT_ID}/v2.0"
 OIDC_CLIENT_SECRET=""
@@ -355,17 +547,23 @@ if [[ -z "${OIDC_CLIENT_ID:-}" ]]; then
     --body "$(jq -n \
       --arg name "${ENTRA_APP_NAME}" \
       --arg redirect "${redirect_uri}" \
+      --arg run_id "$(jq -r '.last_run.id' "${STATE_FILE}")" \
       --arg user_id "${USER_ROLE_ID}" \
       --arg admin_id "${ADMIN_ROLE_ID}" \
       --arg user_value "${USER_ROLE_VALUE}" \
       --arg admin_value "${ADMIN_ROLE_VALUE}" \
-      '{displayName:$name,signInAudience:"AzureADMyOrg",web:{redirectUris:[$redirect]},
+      '{displayName:$name,signInAudience:"AzureADMyOrg",tags:["ClaudeAppsGateway",("DeploymentRun:"+$run_id)],web:{redirectUris:[$redirect]},
         optionalClaims:{idToken:[{name:"email",essential:false}],accessToken:[],saml2Token:[]},appRoles:[
         {allowedMemberTypes:["User"],description:"Use Claude Apps Gateway",displayName:"Gateway user",id:$user_id,isEnabled:true,value:$user_value},
         {allowedMemberTypes:["User"],description:"Administer Claude Apps Gateway",displayName:"Gateway administrator",id:$admin_id,isEnabled:true,value:$admin_value}
       ]}')")"
   OIDC_CLIENT_ID="$(printf '%s' "${app_response}" | jq -r '.appId')"
   ENTRA_APP_OBJECT_ID="$(printf '%s' "${app_response}" | jq -r '.id')"
+  ENTRA_APP_MANAGED=true
+  save_value OIDC_CLIENT_ID "${OIDC_CLIENT_ID}"
+  save_value ENTRA_APP_OBJECT_ID "${ENTRA_APP_OBJECT_ID}"
+  save_value ENTRA_APP_MANAGED true
+  deployment_state_record_entra "${STATE_FILE}" "${ENTRA_TENANT_ID}" "${OIDC_CLIENT_ID}" "${ENTRA_APP_OBJECT_ID}" "" true
 
   for attempt in 1 2 3 4 5 6; do
     sp_response="$(az rest --method POST --uri 'https://graph.microsoft.com/v1.0/servicePrincipals' \
@@ -376,12 +574,14 @@ if [[ -z "${OIDC_CLIENT_ID:-}" ]]; then
   done
   [[ -n "${ENTRA_SERVICE_PRINCIPAL_ID:-}" ]] || die "Entra service principal creation did not converge."
   NEEDS_OIDC_SECRET=true
-  save_value OIDC_CLIENT_ID "${OIDC_CLIENT_ID}"
-  save_value ENTRA_APP_OBJECT_ID "${ENTRA_APP_OBJECT_ID}"
   save_value ENTRA_SERVICE_PRINCIPAL_ID "${ENTRA_SERVICE_PRINCIPAL_ID}"
   save_value OIDC_SECRET_CONFIGURED false
+  deployment_state_record_entra "${STATE_FILE}" "${ENTRA_TENANT_ID}" "${OIDC_CLIENT_ID}" "${ENTRA_APP_OBJECT_ID}" "${ENTRA_SERVICE_PRINCIPAL_ID}" true
 else
   info "Using existing Entra application ${OIDC_CLIENT_ID}."
+  ENTRA_APP_MANAGED="${ENTRA_APP_MANAGED:-false}"
+  [[ "${ENTRA_APP_MANAGED}" == "true" ]] \
+    || die "OIDC_CLIENT_ID refers to an Entra app not recorded as deployer-managed. For reversible deployment, clear OIDC_CLIENT_ID and let this wizard create a dedicated app, or explicitly mark a dedicated app ENTRA_APP_MANAGED=true after reviewing cleanup ownership."
   app_response="$(az ad app show --id "${OIDC_CLIENT_ID}" --output json)"
   ENTRA_APP_OBJECT_ID="${ENTRA_APP_OBJECT_ID:-$(printf '%s' "${app_response}" | jq -r '.id')}"
   sp_response="$(az ad sp show --id "${OIDC_CLIENT_ID}" --output json)"
@@ -389,6 +589,7 @@ else
   [[ -n "${ENTRA_APP_OBJECT_ID}" && "${ENTRA_APP_OBJECT_ID}" != "null" \
       && -n "${ENTRA_SERVICE_PRINCIPAL_ID}" && "${ENTRA_SERVICE_PRINCIPAL_ID}" != "null" ]] \
     || die "Could not resolve the existing Entra application and service principal object IDs."
+  deployment_state_record_entra "${STATE_FILE}" "${ENTRA_TENANT_ID}" "${OIDC_CLIENT_ID}" "${ENTRA_APP_OBJECT_ID}" "${ENTRA_SERVICE_PRINCIPAL_ID}" true
   USER_ROLE_ID="$(printf '%s' "${app_response}" | jq -r --arg value "${USER_ROLE_VALUE}" '.appRoles[] | select(.value==$value) | .id')"
   ADMIN_ROLE_ID="$(printf '%s' "${app_response}" | jq -r --arg value "${ADMIN_ROLE_VALUE}" '.appRoles[] | select(.value==$value) | .id')"
   [[ -n "${USER_ROLE_ID}" && -n "${ADMIN_ROLE_ID}" ]] \
@@ -454,7 +655,18 @@ context=(
 
 cd "${CDK_DIR}"
 npm ci
+CURRENT_PHASE="cdk-bootstrap"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
+CDK_BOOTSTRAP_EXISTED=false
+aws cloudformation describe-stacks --stack-name CDKToolkit >/dev/null 2>&1 && CDK_BOOTSTRAP_EXISTED=true
 npx cdk bootstrap "aws://${ACCOUNT_ID}/${AWS_REGION}"
+if [[ "${CDK_BOOTSTRAP_EXISTED}" == "false" ]]; then
+  deployment_state_record_bootstrap "${STATE_FILE}" true
+elif [[ "$(jq -r '.cdk_bootstrap.created_by_deployer // false' "${STATE_FILE}")" != "true" ]]; then
+  deployment_state_record_bootstrap "${STATE_FILE}" false
+fi
+CURRENT_PHASE="cloudformation-bootstrap-pass"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
 if aws cloudformation describe-stacks --stack-name ClaudeGatewayStack >/dev/null 2>&1; then
   info "Existing stack found; preserving it while new images are built."
 else
@@ -486,16 +698,15 @@ sha256_file() {
 RELEASES_URL="https://downloads.claude.ai/claude-code-releases"
 KEYS_URL="https://downloads.claude.ai/keys/claude-code.asc"
 GPG_FINGERPRINT="31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"
-temporary_release="$(mktemp -d)"
-trap 'rm -rf "${temporary_release}"' EXIT INT TERM
+TEMPORARY_RELEASE="$(mktemp -d "${TMPDIR:-/tmp}/claude-gateway-release.XXXXXX")"
 curl -fsSL "${KEYS_URL}" | gpg --import >/dev/null 2>&1
 gpg --fingerprint security@anthropic.com 2>/dev/null | tr -d ' ' | grep -qi "${GPG_FINGERPRINT}" \
   || die "Claude Code signing-key fingerprint did not match."
-curl -fsSL -o "${temporary_release}/manifest.json" "${RELEASES_URL}/${CLAUDE_VERSION}/manifest.json"
-curl -fsSL -o "${temporary_release}/manifest.json.sig" "${RELEASES_URL}/${CLAUDE_VERSION}/manifest.json.sig"
-gpg --verify "${temporary_release}/manifest.json.sig" "${temporary_release}/manifest.json" >/dev/null 2>&1 \
+curl -fsSL -o "${TEMPORARY_RELEASE}/manifest.json" "${RELEASES_URL}/${CLAUDE_VERSION}/manifest.json"
+curl -fsSL -o "${TEMPORARY_RELEASE}/manifest.json.sig" "${RELEASES_URL}/${CLAUDE_VERSION}/manifest.json.sig"
+gpg --verify "${TEMPORARY_RELEASE}/manifest.json.sig" "${TEMPORARY_RELEASE}/manifest.json" >/dev/null 2>&1 \
   || die "Claude Code manifest signature verification failed."
-EXPECTED_SHA="$(jq -r '.platforms["linux-x64"].checksum' "${temporary_release}/manifest.json")"
+EXPECTED_SHA="$(jq -r '.platforms["linux-x64"].checksum' "${TEMPORARY_RELEASE}/manifest.json")"
 if [[ ! -f "${CDK_DIR}/claude" || "$(sha256_file "${CDK_DIR}/claude" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]]; then
   curl -fL -o "${CDK_DIR}/claude" "${RELEASES_URL}/${CLAUDE_VERSION}/linux-x64/claude"
 fi
@@ -536,18 +747,25 @@ if [[ "${GATEWAY_IMAGE_EXISTS}" != "true" || "${ADMIN_IMAGE_EXISTS}" != "true" ]
     | docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 fi
 if [[ "${GATEWAY_IMAGE_EXISTS}" != "true" ]]; then
+  CURRENT_PHASE="gateway-image-build"
+  deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
   docker build --platform=linux/amd64 --provenance=false -t "${GATEWAY_ECR_URI}:${GATEWAY_IMAGE_TAG}" "${CDK_DIR}"
   docker push "${GATEWAY_ECR_URI}:${GATEWAY_IMAGE_TAG}"
 else
   info "Gateway image ${GATEWAY_IMAGE_TAG} already exists; reusing it."
 fi
 if [[ "${ADMIN_IMAGE_EXISTS}" != "true" ]]; then
+  CURRENT_PHASE="admin-image-build"
+  deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
   docker build --platform=linux/amd64 --provenance=false -t "${ADMIN_ECR_URI}:${ADMIN_IMAGE_TAG}" "${ROOT_DIR}/admin-console"
   docker push "${ADMIN_ECR_URI}:${ADMIN_IMAGE_TAG}"
 else
   info "Admin image ${ADMIN_IMAGE_TAG} already exists; reusing it."
 fi
+deployment_state_record_images "${STATE_FILE}" "${GATEWAY_ECR_URI}:${GATEWAY_IMAGE_TAG}" "${ADMIN_ECR_URI}:${ADMIN_IMAGE_TAG}"
 
+CURRENT_PHASE="cloudformation-full-deploy"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
 npx cdk deploy --require-approval never \
   -c imageReady=true \
   -c "imageTag=${GATEWAY_IMAGE_TAG}" \
@@ -559,6 +777,8 @@ OIDC_SECRET_NAME="$(aws cloudformation describe-stacks --stack-name ClaudeGatewa
 BASELINE_TASK_DEFINITION="$(aws cloudformation describe-stacks --stack-name ClaudeGatewayStack \
   --query "Stacks[0].Outputs[?OutputKey=='GatewayTaskDefinitionArn'].OutputValue" --output text)"
 if [[ "${NEEDS_OIDC_SECRET}" == "true" ]]; then create_entra_secret; fi
+CURRENT_PHASE="oidc-secret-and-service-restart"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
 if [[ -n "${OIDC_CLIENT_SECRET}" ]]; then
   printf '%s' "${OIDC_CLIENT_SECRET}" \
     | aws secretsmanager put-secret-value --secret-id "${OIDC_SECRET_NAME}" \
@@ -579,10 +799,15 @@ fi
 aws ecs update-service --cluster "${GATEWAY_NAME}" --service "${GATEWAY_NAME}" \
   --task-definition "${BASELINE_TASK_DEFINITION}" --force-new-deployment >/dev/null
 
-trap - EXIT INT TERM
-rm -rf "${temporary_release}"
+if [[ "$(basename "${TEMPORARY_RELEASE}")" == claude-gateway-release.* ]]; then
+  rm -rf "${TEMPORARY_RELEASE}"
+fi
+TEMPORARY_RELEASE=""
 printf '\nDeployment submitted successfully.\n'
 printf 'Gateway:       https://%s\n' "${GATEWAY_HOSTNAME}"
 printf 'Admin console: https://%s\n' "${ADMIN_HOSTNAME}"
 printf 'OIDC redirect: https://%s/oauth/callback\n' "${GATEWAY_HOSTNAME}"
 printf 'Connect through the existing private network before running verification.\n'
+CURRENT_PHASE="complete"
+deployment_state_phase "${STATE_FILE}" "${CURRENT_PHASE}"
+DEPLOYMENT_COMPLETE=true

@@ -1,51 +1,69 @@
-# Teardown
+# Teardown and failed-run cleanup
 
-The stack imports the VPC, VPN, application and database subnets, Route 53 private
-hosted zone, and ACM certificate. Deleting `ClaudeGatewayStack` does not delete
-those prerequisites.
+The deployment journal records ownership after every material creation step.
+Cleanup therefore works after a successful deployment or an interrupted run.
 
-From the project root:
+Preview the complete plan without changing either cloud:
+
+```bash
+./destroy.sh --all-created --dry-run
+```
+
+Remove everything uniquely owned by this deployer:
+
+```bash
+./destroy.sh --all-created
+```
+
+This removes `ClaudeGatewayStack`, its dedicated Entra app registration and
+enterprise application, local image references, and generated build artifacts.
+It archives the journal and recoverable generated files under
+`.cleanup-archive/<UTC timestamp>/`. If the wizard created `.env`, it is archived
+there too; a user-supplied `.env` is retained.
+
+For stack-only teardown that keeps the Entra application and local artifacts:
 
 ```bash
 ./destroy.sh
 ```
 
-The script shows the AWS account and stack, requires an explicit confirmation,
-checks RDS deletion protection, deletes the CloudFormation stack, and waits for
-completion. It optionally deletes the dedicated Entra application when
-`DELETE_ENTRA_APP=true`.
+Both commands verify the current AWS account against the journal, reject an AWS
+root-user session, show their scope, and require the stack name as confirmation.
+`--dry-run` is safe to use first.
+
+## Always retained
+
+These imported/shared prerequisites are not owned by `ClaudeGatewayStack` and
+are never removed by the normal cleanup paths:
+
+- Existing VPC, AWS Client VPN, subnets, route tables, NAT/proxy path, and security groups.
+- Route 53 hosted zone and ACM certificate; only stack-created alias records are removed.
+- AWS CLI profiles, AWS/Entra sessions, workstation tools, and Docker Desktop.
+- `CDKToolkit`, because a bootstrap stack can be shared by other CDK applications.
+
+If the journal proves this deployer created `CDKToolkit`, include it explicitly:
+
+```bash
+./destroy.sh --all-created --include-cdk-bootstrap
+```
+
+This is intentionally opt-in. Deletion can fail when its shared asset bucket or
+repository contains objects; inspect ownership before emptying shared assets.
 
 ## Data-retention guard
 
-When `RETAIN_DATA=true`, RDS deletion protection is enabled and CloudFormation
-cannot delete the stack. Choose deliberately:
-
-- Keep the stack and database, or
-- set `RETAIN_DATA=false`, run `./deploy.sh` to update the stack, verify a backup
-  or export exists, then run `./destroy.sh`.
-
-Changing to `RETAIN_DATA=false` also changes the database removal policy from
-snapshot to destroy. Do not do this for data you need to retain.
-
-## Entra application
-
-The default teardown retains the Entra application, service principal, role
-assignments, and credentials so an environment can be recreated with the same
-client ID. To remove the dedicated app after the AWS stack is gone:
-
-```bash
-DELETE_ENTRA_APP=true ./destroy.sh
-```
-
-Deleting the app invalidates its client secrets and removes the enterprise
-application. The local `.env` is retained as an audit/redeployment record; delete
-it manually only after confirming you no longer need those identifiers.
+When `RETAIN_DATA=true`, RDS deletion protection prevents stack deletion. Keep
+the database, or set `RETAIN_DATA=false`, rerun `./deploy.sh` to update the stack,
+and verify an approved backup/export before cleanup. Changing the setting also
+changes the database removal policy from snapshot to destroy; do not do this for
+data you need to retain.
 
 ## Verify the boundary
 
-After teardown, confirm that:
+After cleanup, confirm:
 
 - `ClaudeGatewayStack` no longer exists.
-- The existing VPC, VPN, hosted zone, certificate and supplied subnets remain.
-- Any RDS snapshot or exported audit data required by policy is present.
-- The Entra app remains or was deleted according to your choice.
+- The dedicated Entra app is absent when `--all-created` was used.
+- Imported VPN/network, hosted zone, certificate, and subnets remain.
+- Required RDS snapshots or exported audit data exist.
+- `.cleanup-archive/` contains the final non-secret journal for inspection.

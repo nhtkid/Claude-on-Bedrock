@@ -14,7 +14,7 @@ cd Claude-on-Bedrock/claude-apps-gateway
 ./deploy.sh
 ```
 
-The deployer first checks the workstation. On macOS with Homebrew it offers to install supported missing tools and can open Docker Desktop; otherwise it exits with clear installation guidance. It then creates `.env` automatically, prompts for an AWS profile and missing configuration, starts AWS and Entra sign-in when required, validates the cloud prerequisites, and asks for confirmation before changing either environment. A failed preflight or deployment can be corrected and rerun with the same `.env`.
+The deployer first checks the workstation. On macOS with Homebrew it offers to install supported missing tools and can open Docker Desktop; otherwise it exits with clear installation guidance. It then creates `.env` automatically, prompts for an AWS profile and missing configuration, starts AWS and Entra sign-in when required, validates the cloud prerequisites, and asks for confirmation before changing either environment. A failed preflight or deployment can be corrected and rerun with the same `.env`. Every run writes a non-secret `deployment-summary.json` with stack status, outputs, resource IDs, Entra identifiers, endpoints, and the cleanup command.
 
 For the full input list and first-deployment checks, see the [deployment guide](claude-apps-gateway/docs/deployment.md).
 
@@ -156,7 +156,17 @@ To remove only resources owned by the gateway stack:
 ./destroy.sh
 ```
 
-The imported VPC, VPN, subnets, hosted zone, and certificate remain. Read the [teardown guide](claude-apps-gateway/docs/teardown.md) before deleting retained database data or the Entra application.
+To reconcile all resources created by a complete or interrupted run—including
+its dedicated Entra app and generated local build artifacts—run:
+
+```bash
+./destroy.sh --all-created
+```
+
+Both modes retain the imported VPC, VPN, subnets, hosted zone, certificate, AWS
+profile, and workstation tools. Preview cleanup with
+`./destroy.sh --all-created --dry-run`. Read the [teardown guide](claude-apps-gateway/docs/teardown.md)
+before deleting retained database data.
 
 ## First deployment checks
 
@@ -176,7 +186,7 @@ Verify that an assigned user can invoke approved models, an unassigned user is r
 |---|---|
 | `claude-apps-gateway/deploy.sh` | Interactive AWS and Entra deployment orchestrator |
 | `claude-apps-gateway/scripts/check-prerequisites.sh` | Workstation checker and optional macOS bootstrap |
-| `claude-apps-gateway/destroy.sh` | Guarded stack teardown |
+| `claude-apps-gateway/destroy.sh` | Journal-driven cleanup for complete or partial runs |
 | `claude-apps-gateway/.env.example` | Non-secret deployment contract |
 | `claude-apps-gateway/cdk/` | Existing-VPC AWS CDK stack and gateway image |
 | `claude-apps-gateway/admin-console/` | Private administrative web interface |

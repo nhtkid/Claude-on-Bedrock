@@ -3,11 +3,12 @@
 Use the repository-level interactive deployer:
 
 ```bash
-cp .env.example .env
 ./deploy.sh
 ```
 
-The deployment is intentionally iterative. A failed preflight or deployment can be corrected and rerun with the same `.env`.
+The wizard creates `.env` automatically, describes each value, shows examples,
+lists discoverable AWS choices, and saves non-secret answers for a safe rerun. A
+failed preflight or deployment can be corrected and rerun with the same `.env`.
 
 ## Workstation precheck
 
@@ -38,13 +39,16 @@ The default OIDC client-secret lifetime is 180 days. Change
 `ENTRA_SECRET_VALIDITY_DAYS` only to match an approved credential-rotation policy.
 
 These are deployment permissions only. End users receive no AWS identity or credentials.
+The wizard asks for an existing AWS CLI **profile name** (for example `default`
+or `company-admin`), not an AWS username or a new name. If none exists, it stops
+with guidance to run `aws configure sso`. AWS root-user sessions are blocked.
 
 ## Deployment phases
 
 1. Collect non-secret configuration.
-2. Validate AWS and Entra sessions.
-3. Validate VPC/subnet ownership, hosted zone, ACM certificate and Bedrock profiles.
-4. Confirm the target account, tenant and URLs before any write.
+2. Authenticate AWS and reject an AWS root-user session.
+3. Validate VPC/subnet ownership and egress, hosted zone association, ACM certificate and Bedrock profiles.
+4. Authenticate Entra, then confirm the target account, tenant and URLs before any write.
 5. Create or reuse the Entra OIDC application.
 6. On the first run only, CDK pass 1 creates the two ECR repositories.
 7. Verify the signed Claude Code release manifest and binary checksum.
@@ -53,6 +57,11 @@ These are deployment permissions only. End users receive no AWS identity or cred
 10. Create/rotate the Entra client secret only when required, write it directly to Secrets Manager and restart the gateway.
 
 The OIDC secret workflow is resumable. `.env` records only whether a secret was successfully configured; it never records the secret value.
+
+Every run updates `.deployment-state.json` after each material creation step. On
+exit it produces `deployment-summary.json`, even after failure. The non-secret
+summary includes the CloudFormation resource inventory, outputs/status, Entra
+identifiers, endpoints, imported prerequisite IDs, images, and cleanup command.
 
 ## First deployment verification
 
@@ -84,10 +93,10 @@ Set `ROTATE_OIDC_SECRET=true` for an intentional rotation; the deployer resets t
 
 ## Teardown
 
-Run `./destroy.sh`. It deletes only resources owned by `ClaudeGatewayStack`; the
-existing VPC, VPN, subnets, hosted zone and certificate remain. See
-[`teardown.md`](teardown.md) before deleting a retained database or the dedicated
-Entra application.
+Run `./destroy.sh` to delete only `ClaudeGatewayStack`, or
+`./destroy.sh --all-created` to reconcile a complete/interrupted run and also
+remove its deployer-owned Entra app and generated local artifacts. Imported
+network/DNS/certificate prerequisites remain. See [`teardown.md`](teardown.md).
 
 ## Known manual prerequisites
 
