@@ -17,9 +17,9 @@ Remove everything uniquely owned by this deployer:
 
 This removes `ClaudeGatewayStack`, its dedicated Entra app registration and
 enterprise application, local image references, and generated build artifacts.
-It archives the journal and recoverable generated files under
-`.cleanup-archive/<UTC timestamp>/`. If the wizard created `.env`, it is archived
-there too; a user-supplied `.env` is retained.
+It archives `.env`, the journal, and recoverable generated files under
+`.cleanup-archive/<UTC timestamp>/`. This keeps cleanup reversible while a future
+run starts with a fresh configuration.
 
 For stack-only teardown that keeps the Entra application and local artifacts:
 

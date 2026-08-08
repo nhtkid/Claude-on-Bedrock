@@ -4,6 +4,8 @@
 
 set -euo pipefail
 
+export AWS_PAGER=""
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${CONFIG_FILE:-${ROOT_DIR}/.env}"
 STATE_FILE="${STATE_FILE:-${ROOT_DIR}/.deployment-state.json}"
@@ -78,16 +80,22 @@ ENTRA_APP_MANAGED="${ENTRA_APP_MANAGED:-$(state_value '.entra.managed_by_deploye
 ENTRA_APP_MANAGED="${ENTRA_APP_MANAGED:-false}"
 BOOTSTRAP_MANAGED="$(state_value '.cdk_bootstrap.created_by_deployer')"
 BOOTSTRAP_MANAGED="${BOOTSTRAP_MANAGED:-false}"
-CONFIG_MANAGED="$(state_value '.local.config_created_by_deployer')"
-CONFIG_MANAGED="${CONFIG_MANAGED:-false}"
 export AWS_REGION AWS_DEFAULT_REGION="${AWS_REGION}"
 [[ -n "${AWS_PROFILE}" ]] && export AWS_PROFILE
 
 command -v aws >/dev/null 2>&1 || die "AWS CLI is required for cleanup."
 if ! aws sts get-caller-identity >/dev/null 2>&1; then
   if [[ -n "${AWS_PROFILE}" ]]; then
-    info "AWS session is missing or expired; starting sign-in for profile ${AWS_PROFILE}."
-    aws sso login --profile "${AWS_PROFILE}" || die "AWS sign-in failed."
+    if [[ -n "$(aws configure get login_session --profile "${AWS_PROFILE}" 2>/dev/null || true)" ]]; then
+      [[ "${NON_INTERACTIVE:-false}" != "true" ]] \
+        || die "AWS console-login session is expired. Run: aws login --remote --profile '${AWS_PROFILE}' --region '${AWS_REGION}'"
+      info "AWS console-login session is expired; starting cross-device sign-in for profile ${AWS_PROFILE}."
+      aws logout --profile "${AWS_PROFILE}" >/dev/null 2>&1 || true
+      aws login --remote --profile "${AWS_PROFILE}" --region "${AWS_REGION}" || die "AWS sign-in failed."
+    else
+      info "AWS session is missing or expired; starting IAM Identity Center sign-in for profile ${AWS_PROFILE}."
+      aws sso login --profile "${AWS_PROFILE}" || die "AWS sign-in failed."
+    fi
   fi
 fi
 aws sts get-caller-identity >/dev/null 2>&1 || die "AWS authentication is required for cleanup."
@@ -215,7 +223,7 @@ if [[ "${PURGE_LOCAL}" == "true" ]]; then
     [[ -d "${generated_dir}" && "${generated_dir}" == "${ROOT_DIR}/cdk/"* ]] && rm -rf "${generated_dir}"
   done
   [[ -f "${SUMMARY_FILE}" ]] && mv "${SUMMARY_FILE}" "${ARCHIVE_DIR}/"
-  [[ "${CONFIG_MANAGED}" == "true" && -f "${CONFIG_FILE}" ]] && mv "${CONFIG_FILE}" "${ARCHIVE_DIR}/"
+  [[ -f "${CONFIG_FILE}" ]] && mv "${CONFIG_FILE}" "${ARCHIVE_DIR}/"
   [[ -f "${STATE_FILE}" ]] && mv "${STATE_FILE}" "${ARCHIVE_DIR}/"
   info "Archived the cleanup journal and recoverable generated files in ${ARCHIVE_DIR}."
 fi

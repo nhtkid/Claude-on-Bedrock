@@ -7,8 +7,10 @@ Use the repository-level interactive deployer:
 ```
 
 The wizard creates `.env` automatically, describes each value, shows examples,
-lists discoverable AWS choices, and saves non-secret answers for a safe rerun. A
-failed preflight or deployment can be corrected and rerun with the same `.env`.
+lists discoverable AWS choices, detects unambiguous Tier-tagged network defaults,
+and saves non-secret answers for a safe rerun. AWS CLI paging is disabled inside
+the wizard so discovery tables return directly to the next prompt. A failed
+preflight or deployment can be corrected and rerun with the same `.env`.
 
 ## Workstation precheck
 
@@ -45,11 +47,17 @@ with guidance to run `aws configure sso`. AWS root-user sessions are allowed wit
 a prominent warning for test environments; use a named role/profile for reusable
 or corporate deployments.
 
+For IAM Identity Center profiles, an expired session launches `aws sso login`.
+For AWS CLI `login_session` profiles (AWS CLI 2.32+), the wizard clears the stale
+cache and launches `aws login --remote`; open its one-time URL, sign in, and paste
+the returned authorization code into the same terminal. The remote flow avoids
+stale default-browser cookies and local callback/firewall failures.
+
 ## Deployment phases
 
 1. Collect non-secret configuration.
 2. Authenticate AWS and warn when the selected profile is the AWS root user.
-3. Validate VPC/subnet ownership and egress, hosted zone association, ACM certificate and Bedrock profiles.
+3. Detect and validate VPC/subnet ownership, managed Entra egress, hosted-zone association, ACM certificate and Bedrock profiles. Discoverable gaps are grouped before any deployment write.
 4. Authenticate Entra, then confirm the target account, tenant and URLs before any write.
 5. Create or reuse the Entra OIDC application.
 6. On the first run only, CDK pass 1 creates the two ECR repositories.

@@ -4,6 +4,9 @@
 
 set -euo pipefail
 
+# AWS CLI table output must never open an interactive pager inside the wizard.
+export AWS_PAGER=""
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${CONFIG_FILE:-${ROOT_DIR}/.env}"
 CDK_DIR="${ROOT_DIR}/cdk"
@@ -113,7 +116,7 @@ prompt_required() {
 }
 
 prompt_optional() {
-  local variable="$1" label="$2" help_text="${3:-}" example="${4:-}" current answer
+  local variable="$1" label="$2" help_text="${3:-}" example="${4:-}" default_value="${5:-}" current answer
   current="${!variable:-}"
   if [[ -n "${current}" ]]; then
     info "Using ${label}: ${current}"
@@ -122,7 +125,12 @@ prompt_optional() {
   [[ "${NON_INTERACTIVE:-false}" == "true" ]] && return
   [[ -n "${help_text}" ]] && explain "${help_text}"
   [[ -n "${example}" ]] && printf 'Example: %s\n' "${example}"
-  read -r -p "${label} (optional; press Return for none): " answer
+  if [[ -n "${default_value}" ]]; then
+    read -r -p "${label} [${default_value}] (optional): " answer
+    answer="${answer:-${default_value}}"
+  else
+    read -r -p "${label} (optional; press Return for none): " answer
+  fi
   if [[ -n "${answer}" ]]; then
     printf -v "${variable}" '%s' "${answer}"
     export "${variable}"
@@ -159,6 +167,17 @@ select_aws_profile() {
 }
 
 ensure_aws_session() {
+  local login_session
+  if aws sts get-caller-identity >/dev/null 2>&1; then return; fi
+  login_session="$(aws configure get login_session --profile "${AWS_PROFILE:-default}" 2>/dev/null || true)"
+  if [[ -n "${login_session}" ]]; then
+    if [[ "${NON_INTERACTIVE:-false}" == "true" ]]; then
+      die "AWS login session for '${AWS_PROFILE:-default}' is expired. Run: aws login --remote --profile '${AWS_PROFILE:-default}' --region '${AWS_REGION}'"
+    fi
+    explain "The AWS CLI console-login session for '${AWS_PROFILE:-default}' is expired. A fresh cross-device flow will now print a one-time URL; open it in your preferred browser, sign in, and paste the displayed authorization code back here."
+    aws logout --profile "${AWS_PROFILE:-default}" >/dev/null 2>&1 || true
+    aws login --remote --profile "${AWS_PROFILE:-default}" --region "${AWS_REGION}"
+  fi
   if aws sts get-caller-identity >/dev/null 2>&1; then return; fi
   if [[ -n "${AWS_PROFILE:-}" ]] \
       && { [[ -n "$(aws configure get sso_session --profile "${AWS_PROFILE}" 2>/dev/null || true)" ]] \
@@ -200,26 +219,61 @@ prompt_required GATEWAY_NAME "resource name prefix" "claude-gateway" \
   "Choose a short lowercase prefix used to name the CloudFormation, ECS, ECR, log and secret resources." \
   "claude-gateway"
 
+VPC_DEFAULT=""
+if [[ -z "${VPC_ID:-}" ]]; then
+  VPC_CANDIDATES=""
+  while IFS= read -r candidate_vpc; do
+    [[ -n "${candidate_vpc}" ]] || continue
+    app_count="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=${candidate_vpc}" "Name=tag:Tier,Values=application" --query 'length(Subnets)' --output text)"
+    db_count="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=${candidate_vpc}" "Name=tag:Tier,Values=database" --query 'length(Subnets)' --output text)"
+    if [[ "${app_count}" -eq 2 && "${db_count}" -eq 2 ]]; then VPC_CANDIDATES+="${candidate_vpc}"$'\n'; fi
+  done < <(aws ec2 describe-vpcs --query 'Vpcs[].VpcId' --output text | tr '\t' '\n')
+  if [[ "$(printf '%s' "${VPC_CANDIDATES}" | awk 'NF{count++} END{print count+0}')" -eq 1 ]]; then
+    VPC_DEFAULT="$(printf '%s' "${VPC_CANDIDATES}" | awk 'NF{print;exit}')"
+  fi
+fi
 if [[ -z "${VPC_ID:-}" && "${NON_INTERACTIVE:-false}" != "true" ]]; then
   explain "Choose the existing VPC that already has private access such as AWS Client VPN. The deployer imports this VPC; it does not delete it during cleanup."
   aws ec2 describe-vpcs --query 'Vpcs[].{VpcId:VpcId,Cidr:CidrBlock,Name:Tags[?Key==`Name`]|[0].Value}' --output table
+  [[ -n "${VPC_DEFAULT}" ]] && info "Detected one VPC with exactly two Tier=application and two Tier=database subnets: ${VPC_DEFAULT}"
 fi
-prompt_required VPC_ID "existing VPC ID" "" "Enter the VPC ID containing the private application/database subnets and VPN association." "vpc-0123456789abcdef0"
+prompt_required VPC_ID "existing prerequisite VPC ID" "${VPC_DEFAULT}" "Enter the VPC ID containing the private application/database subnets and VPN association. Press Return to accept the detected value when it matches your prerequisite environment." "vpc-0123456789abcdef0"
 VPC_CIDR="$(aws ec2 describe-vpcs --vpc-ids "${VPC_ID}" --query 'Vpcs[0].CidrBlock' --output text 2>/dev/null)" \
   || die "VPC ${VPC_ID} was not found in account ${ACCOUNT_ID}, region ${AWS_REGION}."
 [[ -n "${VPC_CIDR}" && "${VPC_CIDR}" != "None" ]] || die "Could not read the CIDR for VPC ${VPC_ID}."
 save_value VPC_CIDR "${VPC_CIDR}"
+
+effective_route_table() {
+  local subnet_id="$1" route_table_id
+  route_table_id="$(aws ec2 describe-route-tables \
+    --filters "Name=association.subnet-id,Values=${subnet_id}" \
+    --query 'RouteTables[0].RouteTableId' --output text)"
+  if [[ -z "${route_table_id}" || "${route_table_id}" == "None" ]]; then
+    route_table_id="$(aws ec2 describe-route-tables \
+      --filters "Name=vpc-id,Values=${VPC_ID}" 'Name=association.main,Values=true' \
+      --query 'RouteTables[0].RouteTableId' --output text)"
+  fi
+  [[ -n "${route_table_id}" && "${route_table_id}" != "None" ]] \
+    || die "Could not resolve the effective route table for ${subnet_id}."
+  printf '%s' "${route_table_id}"
+}
 
 if [[ -z "${APP_SUBNET_IDS:-}" || -z "${DB_SUBNET_IDS:-}" ]]; then
   explain "The gateway needs two private application subnets for ECS/ALB and two separate isolated database subnets for RDS, spanning two Availability Zones."
   aws ec2 describe-subnets --filters "Name=vpc-id,Values=${VPC_ID}" \
     --query 'Subnets[].{SubnetId:SubnetId,AZ:AvailabilityZone,CIDR:CidrBlock,PublicIP:MapPublicIpOnLaunch,Tier:Tags[?Key==`Tier`]|[0].Value,Name:Tags[?Key==`Name`]|[0].Value}' --output table
 fi
-prompt_required APP_SUBNET_IDS "two private application subnet IDs (comma-separated)" "" \
-  "Provide the two subnets where the internal load balancer and ECS tasks will run. They require outbound HTTPS to Microsoft Entra through NAT or another managed egress path." \
+APP_SUBNET_DEFAULT="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=${VPC_ID}" "Name=tag:Tier,Values=application" \
+  --query 'Subnets[].SubnetId' --output text | tr '\t' ',' )"
+DB_SUBNET_DEFAULT="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=${VPC_ID}" "Name=tag:Tier,Values=database" \
+  --query 'Subnets[].SubnetId' --output text | tr '\t' ',' )"
+[[ "$(printf '%s' "${APP_SUBNET_DEFAULT}" | awk -F, 'NF{print NF}')" -eq 2 ]] || APP_SUBNET_DEFAULT=""
+[[ "$(printf '%s' "${DB_SUBNET_DEFAULT}" | awk -F, 'NF{print NF}')" -eq 2 ]] || DB_SUBNET_DEFAULT=""
+prompt_required APP_SUBNET_IDS "two private application subnet IDs (comma-separated)" "${APP_SUBNET_DEFAULT}" \
+  "Provide the two subnets where the internal load balancer and ECS tasks will run. Press Return to accept the Tier=application subnets detected above. They require outbound HTTPS to Microsoft Entra through NAT or another managed egress path." \
   "subnet-aaa,subnet-bbb"
-prompt_required DB_SUBNET_IDS "two isolated database subnet IDs (comma-separated)" "" \
-  "Provide two different private subnets for PostgreSQL. They must not have an internet default route." \
+prompt_required DB_SUBNET_IDS "two isolated database subnet IDs (comma-separated)" "${DB_SUBNET_DEFAULT}" \
+  "Provide two different private subnets for PostgreSQL. Press Return to accept the Tier=database subnets detected above. They must not have an internet default route." \
   "subnet-ccc,subnet-ddd"
 APP_SUBNET_IDS="$(printf '%s' "${APP_SUBNET_IDS}" | tr -d '[:space:]')"
 DB_SUBNET_IDS="$(printf '%s' "${DB_SUBNET_IDS}" | tr -d '[:space:]')"
@@ -232,17 +286,37 @@ AVAILABILITY_ZONES="$(aws ec2 describe-subnets \
   || die "The four selected subnets must span exactly two Availability Zones."
 save_value AVAILABILITY_ZONES "${AVAILABILITY_ZONES}"
 info "Derived Availability Zones from the selected subnets: ${AVAILABILITY_ZONES}"
+VPN_SG_DEFAULT="$(aws ec2 describe-client-vpn-endpoints \
+  --query "ClientVpnEndpoints[?VpcId=='${VPC_ID}'].SecurityGroupIds[]" --output text | tr '\t' '\n' | awk 'NF && !seen[$0]++')"
+[[ "$(printf '%s\n' "${VPN_SG_DEFAULT}" | awk 'NF{count++} END{print count+0}')" -eq 1 ]] || VPN_SG_DEFAULT=""
 prompt_optional CLIENT_VPN_SECURITY_GROUP_ID "AWS Client VPN security group ID" \
-  "Preferred: provide the security group attached to the Client VPN endpoint/associations so the internal ALB accepts VPN traffic without relying on client source addresses." \
-  "sg-0123456789abcdef0"
+  "Preferred: provide the security group attached to the Client VPN endpoint/associations so the internal ALB accepts VPN traffic without relying on client source addresses. Press Return to accept the detected value." \
+  "sg-0123456789abcdef0" "${VPN_SG_DEFAULT}"
 if [[ -z "${CLIENT_VPN_SECURITY_GROUP_ID:-}" ]]; then
   prompt_required INGRESS_CIDR "private network ingress CIDR" "" \
     "If you are not using an AWS Client VPN security group, provide the private source CIDR that should reach the internal ALB." \
     "10.20.0.0/16"
 fi
 
-PRIVATE_ZONES="$(aws route53 list-hosted-zones --query 'HostedZones[?Config.PrivateZone==`true`].[Id,Name]' --output text)"
-[[ -n "${PRIVATE_ZONES}" ]] || die "No Route 53 private hosted zone exists. Create one under a domain you control (for example, internal.example.com), associate it with VPC ${VPC_ID}, provision an ACM certificate covering the planned gateway/admin names, then rerun."
+PRIVATE_ZONES="$(aws route53 list-hosted-zones-by-vpc --vpc-id "${VPC_ID}" --vpc-region "${AWS_REGION}" \
+  --query 'HostedZoneSummaries[].[HostedZoneId,Name]' --output text)"
+NETWORK_GAPS=""
+for subnet_id in "${SELECTED_APP_SUBNETS[@]}"; do
+  prerequisite_route_table="$(effective_route_table "${subnet_id}")"
+  prerequisite_default_route="$(aws ec2 describe-route-tables --route-table-ids "${prerequisite_route_table}" \
+    --query "RouteTables[0].Routes[?DestinationCidrBlock=='0.0.0.0/0' && State=='active'] | [0]" --output json)"
+  if ! printf '%s' "${prerequisite_default_route}" | jq -e \
+      '(.NatGatewayId // .TransitGatewayId // .NetworkInterfaceId // .InstanceId // .VpcPeeringConnectionId) != null' >/dev/null; then
+    NETWORK_GAPS+=$'\n  - Application subnet '"${subnet_id}"$' has no usable managed IPv4 egress route to Microsoft Entra.'
+  fi
+done
+if [[ -z "${PRIVATE_ZONES}" ]]; then
+  NETWORK_GAPS+=$'\n  - No Route 53 private hosted zone is associated with the selected VPC; a matching ACM certificate is also required.'
+fi
+if [[ -n "${NETWORK_GAPS}" ]]; then
+  die "The imported private-network prerequisite is incomplete:${NETWORK_GAPS}
+These are prerequisite resources, not leftovers from a failed gateway run. Correct them and rerun; saved answers will be reused."
+fi
 if [[ -z "${HOSTED_ZONE_ID:-}" ]]; then
   explain "Choose the existing Route 53 private hosted zone associated with ${VPC_ID}. The deployment will create only the gateway and admin alias records inside it."
   printf '%s\n' "${PRIVATE_ZONES}" | awk '{printf "  - %s  %s\n",$1,$2}'
@@ -270,16 +344,42 @@ prompt_required ADMIN_HOSTNAME "private admin-console hostname" "admin.${HOSTED_
   "Choose a different full private DNS name for the administration interface. It will resolve to the same internal load balancer and remain reachable only through the private network." \
   "admin.${HOSTED_ZONE_NAME}"
 
+certificate_json_covers() {
+  local certificate_json="$1" hostname="$2" certificate_name prefix suffix
+  while IFS= read -r certificate_name; do
+    [[ "${certificate_name}" == "${hostname}" ]] && return 0
+    if [[ "${certificate_name}" == \*.* ]]; then
+      suffix="${certificate_name#*.}"
+      if [[ "${hostname}" == *."${suffix}" ]]; then
+        prefix="${hostname%.${suffix}}"
+        [[ "${prefix}" != *.* ]] && return 0
+      fi
+    fi
+  done < <(printf '%s' "${certificate_json}" | jq -r '.Certificate | [.DomainName, (.SubjectAlternativeNames // [])[]] | .[]')
+  return 1
+}
+
 ISSUED_CERTS="$(aws acm list-certificates --certificate-statuses ISSUED \
   --query 'CertificateSummaryList[].[CertificateArn,DomainName]' --output text)"
 [[ -n "${ISSUED_CERTS}" ]] || die "No issued ACM certificate exists in ${AWS_REGION}. Request or import one that covers ${GATEWAY_HOSTNAME} and ${ADMIN_HOSTNAME}, then rerun."
+MATCHING_CERTS=""
+while read -r candidate_cert_arn candidate_cert_domain; do
+  [[ -n "${candidate_cert_arn}" ]] || continue
+  candidate_cert_json="$(aws acm describe-certificate --certificate-arn "${candidate_cert_arn}")"
+  if certificate_json_covers "${candidate_cert_json}" "${GATEWAY_HOSTNAME}" \
+      && certificate_json_covers "${candidate_cert_json}" "${ADMIN_HOSTNAME}"; then
+    MATCHING_CERTS+="${candidate_cert_arn}"$'\t'"${candidate_cert_domain}"$'\n'
+  fi
+done <<< "${ISSUED_CERTS}"
+[[ -n "${MATCHING_CERTS}" ]] \
+  || die "No issued ACM certificate in ${AWS_REGION} covers both ${GATEWAY_HOSTNAME} and ${ADMIN_HOSTNAME}. The Client VPN certificate is normally separate. Request/import the required certificate, then rerun."
 if [[ -z "${CERT_ARN:-}" ]]; then
-  explain "Choose an issued ACM certificate in ${AWS_REGION} that covers both private hostnames (either both SANs or a matching one-level wildcard)."
-  printf '%s\n' "${ISSUED_CERTS}" | awk '{printf "  - %s  %s\n",$1,$2}'
+  explain "Choose an issued ACM certificate in ${AWS_REGION} that covers both private hostnames. Non-matching certificates, such as a VPN-only certificate, are excluded."
+  printf '%s' "${MATCHING_CERTS}" | awk '{printf "  - %s  %s\n",$1,$2}'
 fi
 CERT_DEFAULT=""
-[[ "$(printf '%s\n' "${ISSUED_CERTS}" | awk 'NF{count++} END{print count+0}')" -eq 1 ]] \
-  && CERT_DEFAULT="$(printf '%s\n' "${ISSUED_CERTS}" | awk 'NF{print $1;exit}')"
+[[ "$(printf '%s' "${MATCHING_CERTS}" | awk 'NF{count++} END{print count+0}')" -eq 1 ]] \
+  && CERT_DEFAULT="$(printf '%s' "${MATCHING_CERTS}" | awk 'NF{print $1;exit}')"
 prompt_required CERT_ARN "ACM certificate ARN" "${CERT_DEFAULT}" \
   "Provide the ARN of the issued certificate covering both gateway names. The existing VPN certificate normally does not cover these names." \
   "arn:aws:acm:ap-southeast-2:123456789012:certificate/…"
@@ -397,21 +497,6 @@ for actual_az in "${APP_AZS[@]}" "${DB_AZS[@]}"; do
     || die "Subnet Availability Zone ${actual_az} is outside AVAILABILITY_ZONES=${AVAILABILITY_ZONES}."
 done
 
-effective_route_table() {
-  local subnet_id="$1" route_table_id
-  route_table_id="$(aws ec2 describe-route-tables \
-    --filters "Name=association.subnet-id,Values=${subnet_id}" \
-    --query 'RouteTables[0].RouteTableId' --output text)"
-  if [[ -z "${route_table_id}" || "${route_table_id}" == "None" ]]; then
-    route_table_id="$(aws ec2 describe-route-tables \
-      --filters "Name=vpc-id,Values=${VPC_ID}" 'Name=association.main,Values=true' \
-      --query 'RouteTables[0].RouteTableId' --output text)"
-  fi
-  [[ -n "${route_table_id}" && "${route_table_id}" != "None" ]] \
-    || die "Could not resolve the effective route table for ${subnet_id}."
-  printf '%s' "${route_table_id}"
-}
-
 APP_EFFECTIVE_ROUTE_TABLES=()
 for subnet_id in "${APP_SUBNET_ARRAY[@]}"; do
   effective_id="$(effective_route_table "${subnet_id}")"
@@ -462,18 +547,7 @@ CERT_STATUS="$(printf '%s' "${CERT_JSON}" | jq -r '.Certificate.Status')"
 [[ "${CERT_STATUS}" == "ISSUED" ]] || die "ACM certificate status is ${CERT_STATUS}, expected ISSUED."
 
 certificate_covers() {
-  local hostname="$1" certificate_name prefix suffix
-  while IFS= read -r certificate_name; do
-    [[ "${certificate_name}" == "${hostname}" ]] && return 0
-    if [[ "${certificate_name}" == \*.* ]]; then
-      suffix="${certificate_name#*.}"
-      if [[ "${hostname}" == *."${suffix}" ]]; then
-        prefix="${hostname%.${suffix}}"
-        [[ "${prefix}" != *.* ]] && return 0
-      fi
-    fi
-  done < <(printf '%s' "${CERT_JSON}" | jq -r '.Certificate | [.DomainName, (.SubjectAlternativeNames // [])[]] | .[]')
-  return 1
+  certificate_json_covers "${CERT_JSON}" "$1"
 }
 certificate_covers "${GATEWAY_HOSTNAME}" || die "ACM certificate does not cover ${GATEWAY_HOSTNAME}."
 certificate_covers "${ADMIN_HOSTNAME}" || die "ACM certificate does not cover ${ADMIN_HOSTNAME}."

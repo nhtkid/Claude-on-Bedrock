@@ -41,9 +41,14 @@ jq -e '
 rg -q 'AWS CLI profile.*not an AWS username' "${ROOT_DIR}/deploy.sh"
 rg -q 'authenticated as the AWS account root user.*Deployment will continue' "${ROOT_DIR}/deploy.sh"
 ! rg -q 'root deployment is intentionally blocked' "${ROOT_DIR}/deploy.sh"
+rg -q 'aws login --remote' "${ROOT_DIR}/deploy.sh"
+rg -q 'export AWS_PAGER=""' "${ROOT_DIR}/deploy.sh"
+rg -q 'Tier=application' "${ROOT_DIR}/deploy.sh"
+rg -q 'The imported private-network prerequisite is incomplete' "${ROOT_DIR}/deploy.sh"
 rg -q -- '--all-created' "${ROOT_DIR}/destroy.sh"
 rg -q -- '--dry-run' "${ROOT_DIR}/destroy.sh"
 rg -q 'Imported assets:.*retain VPC, VPN, subnets, routes, hosted zone and certificate' "${ROOT_DIR}/destroy.sh"
+rg -Fq '[[ -f "${CONFIG_FILE}" ]] && mv "${CONFIG_FILE}"' "${ROOT_DIR}/destroy.sh"
 
 CONFIG_FILE="${TEST_DIR}/missing.env" \
 STATE_FILE="${STATE_FILE}" \

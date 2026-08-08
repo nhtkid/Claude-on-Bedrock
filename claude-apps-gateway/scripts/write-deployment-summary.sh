@@ -3,6 +3,8 @@
 
 set -uo pipefail
 
+export AWS_PAGER=""
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_FILE="${CONFIG_FILE:-${ROOT_DIR}/.env}"
 STATE_FILE="${STATE_FILE:-${ROOT_DIR}/.deployment-state.json}"

@@ -12,6 +12,10 @@ This repository assumes private connectivity already exists. The following is th
 - Split-tunnel routes and authorization rules limited to the gateway VPC/private destinations.
 - CloudWatch Client VPN connection logging.
 - Reachable private DNS, normally the VPC resolver for a same-VPC Client VPN design.
+- A managed IPv4 egress route from each application subnet to Microsoft Entra,
+  normally through a NAT gateway, Transit Gateway, or approved egress appliance.
+- A Route 53 private hosted zone associated with the VPC and an issued ACM
+  certificate covering the planned gateway and admin hostnames.
 
 The Client VPN SAML application is separate from the gateway OIDC application:
 
@@ -31,6 +35,17 @@ After the VPN/network prerequisite is working, record:
 - The dedicated Client VPN security-group ID.
 - Private hosted-zone ID/name and two internal hostnames.
 - ACM certificate ARN covering both hostnames.
+
+The VPN server certificate and gateway certificate are separate concerns. A
+certificate issued only for `vpn.example.com` does not cover
+`gateway.internal.example.com` or `admin.internal.example.com`. Public ACM
+certificates for private service names still require proof of control through
+the authoritative public DNS domain; complete that validation before running
+the gateway deployer.
+
+The deployer can detect and offer the VPC, `Tier=application`/`Tier=database`
+subnets, and Client VPN security group as defaults. It deliberately does not
+create or delete these prerequisite resources.
 
 ## Required validation
 

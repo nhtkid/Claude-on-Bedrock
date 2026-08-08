@@ -14,7 +14,7 @@ cd Claude-on-Bedrock/claude-apps-gateway
 ./deploy.sh
 ```
 
-The deployer first checks the workstation. On macOS with Homebrew it offers to install supported missing tools and can open Docker Desktop; otherwise it exits with clear installation guidance. It then creates `.env` automatically, prompts for an AWS profile and missing configuration, starts AWS and Entra sign-in when required, validates the cloud prerequisites, and asks for confirmation before changing either environment. A failed preflight or deployment can be corrected and rerun with the same `.env`. Every run writes a non-secret `deployment-summary.json` with stack status, outputs, resource IDs, Entra identifiers, endpoints, and the cleanup command.
+The deployer first checks the workstation. On macOS with Homebrew it offers to install supported missing tools and can open Docker Desktop; otherwise it exits with clear installation guidance. It then creates `.env` automatically, prompts for an AWS profile and missing configuration, renews IAM Identity Center or AWS CLI console-login sessions when required, detects tagged network resources as suggested defaults, validates the cloud prerequisites, and asks for confirmation before changing either environment. A failed preflight or deployment can be corrected and rerun with the same `.env`. Every run writes a non-secret `deployment-summary.json` with stack status, outputs, resource IDs, Entra identifiers, endpoints, and the cleanup command.
 
 For the full input list and first-deployment checks, see the [deployment guide](claude-apps-gateway/docs/deployment.md).
 
