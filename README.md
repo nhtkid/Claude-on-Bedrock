@@ -58,6 +58,44 @@ The deployer creates a dedicated, single-tenant Entra OIDC application with assi
 
 End users authenticate only with Entra. The gateway's ECS task role invokes Amazon Bedrock on their behalf, so users receive no AWS identity or credentials.
 
+### Sign-in and inference flow
+
+The Claude client uses the gateway's OAuth device-authorization flow. Entra authenticates the user and supplies the assigned app roles; the gateway then issues its own short-lived bearer token. The admin console uses the same sign-in flow and requires `ClaudeGateway.Admin` before making administrative API calls.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor User
+  participant Client as Claude client
+  participant Gateway as Private Apps Gateway
+  participant Entra as Microsoft Entra ID
+  participant DB as RDS PostgreSQL
+  participant Bedrock as Bedrock via interface endpoint
+  participant CW as CloudWatch
+
+  User->>Client: Connect to the private gateway
+  Client->>Gateway: POST /oauth/device_authorization
+  Gateway-->>Client: Verification URL and user code
+  User->>Gateway: Open verification URL
+  Gateway-->>User: Redirect to Entra
+  User->>Entra: Sign in and satisfy tenant policy
+  Entra-->>User: Return OIDC authorization response
+  User->>Gateway: Complete OIDC callback
+  Gateway->>Entra: Exchange code and validate identity
+  Entra-->>Gateway: ID token with assigned app roles
+  Client->>Gateway: Poll /oauth/token
+  Gateway-->>Client: Short-lived gateway bearer token
+  User->>Client: Send a prompt
+  Client->>Gateway: Authenticated inference request
+  Gateway->>Gateway: Enforce role and model allowlist
+  Gateway->>DB: Check effective spend limit
+  Gateway->>Bedrock: Invoke approved profile with ECS task role
+  Bedrock-->>Gateway: Stream model response
+  Gateway-->>Client: Stream response
+  Gateway->>DB: Record usage and spend
+  Gateway->>CW: Emit logs and metrics
+```
+
 ## Prerequisites
 
 ### Deployment workstation
@@ -76,6 +114,25 @@ End users authenticate only with Entra. The gateway's ECS task role invokes Amaz
 - Amazon Bedrock access and the configured AU inference profiles in `ap-southeast-2`.
 
 The wizard validates this contract before deployment. See [VPN prerequisite](claude-apps-gateway/docs/vpn-prerequisite.md), [connectivity](claude-apps-gateway/docs/connectivity.md), and [known gotchas](claude-apps-gateway/docs/gotchas.md).
+
+## How deployment works
+
+The deployer separates validation, identity bootstrap, container supply chain, and infrastructure deployment so a failed phase can be corrected and rerun safely.
+
+```mermaid
+flowchart TD
+  Start["Operator runs ./deploy.sh"] --> Wizard["Interactive wizard<br/>collect non-secret configuration"]
+  Wizard --> Preflight["Read-only preflight<br/>AWS session · Entra tenant · VPC · DNS · TLS · Bedrock profiles"]
+  Preflight --> Confirm{"Operator confirms<br/>account, tenant, network, and URLs"}
+  Confirm -->|"Yes"| Identity["Microsoft Graph<br/>create or reuse OIDC app<br/>app roles and group assignments"]
+  Confirm -->|"No"| Stop["Exit without deployment changes"]
+  Identity --> Repos["CDK pass 1<br/>create immutable ECR repositories"]
+  Repos --> Supply["Download pinned Claude release<br/>verify signed manifest and checksum"]
+  Supply --> Images["Build content-addressed images<br/>push gateway and admin images to ECR"]
+  Images --> Stack["CDK pass 2<br/>ALB · ECS · RDS · IAM · DNS · endpoints · CloudWatch"]
+  Stack --> Secret["Write Entra client secret<br/>directly to Secrets Manager"]
+  Secret --> Restart["Restart gateway service<br/>return private gateway and admin URLs"]
+```
 
 ## Redeploy and remove
 
