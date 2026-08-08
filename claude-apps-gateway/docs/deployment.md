@@ -9,6 +9,24 @@ cp .env.example .env
 
 The deployment is intentionally iterative. A failed preflight or deployment can be corrected and rerun with the same `.env`.
 
+## Workstation precheck
+
+`deploy.sh` starts by checking AWS CLI, Azure CLI, Docker, Node.js 20+, `jq`,
+`curl`, GnuPG, OpenSSL, `npm`, `npx`, and `uuidgen`. No AWS or Entra changes are
+made during this check.
+
+On macOS with Homebrew, the checker shows its package plan and asks before
+installing supported missing tools. It never installs Homebrew itself. If Docker
+Desktop is installed but stopped, it offers to open the application and asks the
+operator to rerun after Docker reports ready. Other operating systems receive a
+missing-tool report for their package manager.
+
+Run only the read-only check with:
+
+```bash
+./scripts/check-prerequisites.sh --check-only
+```
+
 ## Required authority
 
 The deployment operator needs:
