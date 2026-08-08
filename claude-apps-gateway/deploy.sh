@@ -79,6 +79,7 @@ done
 NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
 [[ "${NODE_MAJOR}" -ge 20 ]] || die "Node.js 20 or later is required by the current AWS CDK."
 
+prompt_optional AWS_PROFILE "AWS CLI profile for deployment"
 prompt_required AWS_REGION "AWS deployment region" "ap-southeast-2"
 prompt_required GATEWAY_NAME "Resource name prefix" "claude-gateway"
 prompt_required ENTRA_TENANT_ID "Microsoft Entra tenant ID"
