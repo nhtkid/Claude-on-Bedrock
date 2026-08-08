@@ -93,7 +93,9 @@ fi
 aws sts get-caller-identity >/dev/null 2>&1 || die "AWS authentication is required for cleanup."
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 CALLER_ARN="$(aws sts get-caller-identity --query Arn --output text)"
-[[ "${CALLER_ARN}" != *:root ]] || die "Cleanup as the AWS account root user is intentionally blocked. Use the deployment role/profile."
+if [[ "${CALLER_ARN}" == *:root ]]; then
+  warn "Cleanup is authenticated as the AWS account root user. Continuing for this test environment; a named administrative role/profile is strongly recommended."
+fi
 [[ -z "${EXPECTED_ACCOUNT_ID}" || "${ACCOUNT_ID}" == "${EXPECTED_ACCOUNT_ID}" ]] \
   || die "Current AWS account ${ACCOUNT_ID} does not match journal account ${EXPECTED_ACCOUNT_ID}."
 

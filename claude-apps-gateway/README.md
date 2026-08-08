@@ -95,8 +95,9 @@ Start the wizard:
 
 The wizard creates `.env` when needed, lists available AWS CLI profiles and
 cloud resources, explains every input, and supplies examples/defaults. It starts
-AWS IAM Identity Center and Entra device-code login when required and rejects an
-AWS root-user session. AWS network, DNS, TLS, egress, and Bedrock checks complete
+AWS IAM Identity Center and Entra device-code login when required. An AWS root
+session is allowed with a prominent warning for test environments; a named role
+remains strongly recommended. AWS network, DNS, TLS, egress, and Bedrock checks complete
 before the first deployment write.
 
 The deployer:

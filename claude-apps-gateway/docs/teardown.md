@@ -27,7 +27,7 @@ For stack-only teardown that keeps the Entra application and local artifacts:
 ./destroy.sh
 ```
 
-Both commands verify the current AWS account against the journal, reject an AWS
+Both commands verify the current AWS account against the journal, warn on an AWS
 root-user session, show their scope, and require the stack name as confirmation.
 `--dry-run` is safe to use first.
 

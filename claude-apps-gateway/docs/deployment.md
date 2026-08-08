@@ -41,12 +41,14 @@ The default OIDC client-secret lifetime is 180 days. Change
 These are deployment permissions only. End users receive no AWS identity or credentials.
 The wizard asks for an existing AWS CLI **profile name** (for example `default`
 or `company-admin`), not an AWS username or a new name. If none exists, it stops
-with guidance to run `aws configure sso`. AWS root-user sessions are blocked.
+with guidance to run `aws configure sso`. AWS root-user sessions are allowed with
+a prominent warning for test environments; use a named role/profile for reusable
+or corporate deployments.
 
 ## Deployment phases
 
 1. Collect non-secret configuration.
-2. Authenticate AWS and reject an AWS root-user session.
+2. Authenticate AWS and warn when the selected profile is the AWS root user.
 3. Validate VPC/subnet ownership and egress, hosted zone association, ACM certificate and Bedrock profiles.
 4. Authenticate Entra, then confirm the target account, tenant and URLs before any write.
 5. Create or reuse the Entra OIDC application.

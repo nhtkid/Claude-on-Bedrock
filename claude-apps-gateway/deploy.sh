@@ -140,7 +140,7 @@ select_aws_profile() {
   if [[ -z "${profiles}" ]]; then
     explain "No AWS CLI profile was found. This deployment needs a non-root AWS role with permission to create the documented resources."
     printf 'Recommended: run `aws configure sso` for your organization, then rerun ./deploy.sh.\n'
-    die "No AWS CLI profile is configured. Static root or long-lived access keys are not accepted by this wizard."
+    die "No AWS CLI profile is configured. Configure a profile with aws configure sso or aws configure, then rerun."
   fi
   explain "Choose an existing AWS CLI profile for the account and deployment role. This is the name shown in ~/.aws/config, not an AWS username or a new name."
   printf 'Detected profiles:\n'
@@ -188,8 +188,9 @@ export AWS_REGION AWS_DEFAULT_REGION="${AWS_REGION}"
 ensure_aws_session
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 CALLER_ARN="$(aws sts get-caller-identity --query Arn --output text)"
-[[ "${CALLER_ARN}" != *:root ]] \
-  || die "The selected profile is authenticated as the AWS account root user. Configure a named administrative role/profile (preferably through IAM Identity Center) and rerun; root deployment is intentionally blocked."
+if [[ "${CALLER_ARN}" == *:root ]]; then
+  warn "The selected profile is authenticated as the AWS account root user. Deployment will continue for this test environment, but a named administrative role/profile through IAM Identity Center is strongly recommended for reusable or corporate deployments."
+fi
 deployment_state_record_aws "${STATE_FILE}" "${ACCOUNT_ID}" "${AWS_REGION}" "${CALLER_ARN}" "${AWS_PROFILE:-}"
 info "Authenticated to AWS account ${ACCOUNT_ID} as ${CALLER_ARN}."
 
