@@ -94,8 +94,11 @@ Start the wizard:
 ```
 
 The wizard creates `.env` when needed, lists available AWS CLI profiles and
-cloud resources, explains every input, and supplies examples/defaults. It starts
-AWS IAM Identity Center and Entra device-code login when required. An AWS root
+cloud resources, explains every input, and supplies examples/defaults. It detects
+the VPC, Tier-tagged subnets, Availability Zones, route tables, and Client VPN
+security group when the environment is unambiguous. It renews IAM Identity
+Center sessions or uses the AWS CLI cross-device console-login flow, and starts
+Entra device-code login when required. An AWS root
 session is allowed with a prominent warning for test environments; a named role
 remains strongly recommended. AWS network, DNS, TLS, egress, and Bedrock checks complete
 before the first deployment write.
@@ -142,7 +145,7 @@ The journal is updated after each material creation step, so cleanup works when
 only the Entra application, the ECR bootstrap pass, or part of the stack exists.
 Full cleanup removes the gateway stack, its deployer-owned Entra application,
 local image references, and generated build artifacts. It archives the journal
-(and `.env` when the wizard created it) under `.cleanup-archive/`.
+and `.env` under `.cleanup-archive/`.
 
 Imported VPC/VPN resources, subnets, route tables, hosted zone, certificate, AWS
 profile, and workstation tools are never removed. `CDKToolkit` is retained by
