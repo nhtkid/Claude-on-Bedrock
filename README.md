@@ -1,229 +1,132 @@
-# Enterprise Claude on Amazon Bedrock
+# Claude Apps Gateway on AWS with Microsoft Entra ID
 
-Reference architecture and deployment assets for running Claude Desktop and Claude for Office through Amazon Bedrock, with Microsoft Entra ID for workforce identity and Microsoft Intune for endpoint governance.
+A reusable deployment of Claude Apps Gateway on Amazon Bedrock for organizations using Microsoft Entra ID. It provides private access, centralized model policy, spend controls, telemetry, and an administrative web interface without giving end users AWS accounts or credentials.
 
-> This public repository contains sanitized examples. All tenant IDs, account IDs, domains, object IDs, URLs, guardrail IDs, and user identities are placeholders. Review every policy and manifest before deployment.
+> This project is under active deployment validation. It is a reference implementation, not an AWS- or Anthropic-supported product. Review costs, IAM, networking, data retention, and identity policy before production use.
 
-## Architecture at a glance
+## Quick Start
+
+With the [private network prerequisites](claude-apps-gateway/docs/vpn-prerequisite.md) ready, start the interactive deployer:
+
+```bash
+git clone https://github.com/nhtkid/Claude-on-Bedrock.git
+cd Claude-on-Bedrock/claude-apps-gateway
+./deploy.sh
+```
+
+The deployer creates `.env` automatically, prompts for an AWS profile and missing configuration, starts AWS and Entra sign-in when required, validates the prerequisites, and asks for confirmation before changing either environment. A failed preflight or deployment can be corrected and rerun with the same `.env`.
+
+For the full input list and first-deployment checks, see the [deployment guide](claude-apps-gateway/docs/deployment.md).
+
+## What it deploys
+
+The tailored AWS CDK stack imports an existing VPC and creates:
+
+- A private IPv4 Application Load Balancer with separate gateway and admin hostnames.
+- Claude Apps Gateway and the private admin console on Amazon ECS Fargate.
+- PostgreSQL 16 on Amazon RDS for spend limits and audit data.
+- Immutable Amazon ECR repositories for the gateway and admin images.
+- AWS Secrets Manager secrets for OIDC, JWT signing, database credentials, and admin sessions.
+- Least-privilege ECS roles for Amazon Bedrock invocation and administration.
+- Private Route 53 aliases and optional AWS service VPC endpoints.
+- CloudWatch logs, structured administrative events, and gateway metrics.
+
+It deliberately does not create AWS Client VPN, Direct Connect, Transit Gateway, public subnets, or NAT gateways.
 
 ```mermaid
 flowchart LR
-  classDef user fill:#F4EEE8,stroke:#6B4F3F,color:#1F2937
-  classDef microsoft fill:#E8F1FB,stroke:#2563EB,color:#172554
-  classDef aws fill:#FFF4DE,stroke:#D97706,color:#451A03
-  classDef control fill:#E9F7EF,stroke:#15803D,color:#052E16
-  classDef observe fill:#F3E8FF,stroke:#7E22CE,color:#3B0764
-
-  U["Managed employee"]:::user
-
-  subgraph M365["Microsoft control plane"]
-    ENTRA["Microsoft Entra ID<br/>identity, groups, Conditional Access"]:::microsoft
-    INTUNE["Microsoft Intune<br/>app, policy, compliance"]:::microsoft
-    OFFICE["Word · Excel · PowerPoint<br/>Claude task pane"]:::microsoft
-  end
-
-  subgraph CLIENT["Managed endpoints"]
-    DESKTOP["Claude Desktop<br/>Cowork + Code"]:::control
-    POLICY["Managed configuration<br/>models, limits, connectors, telemetry"]:::control
-  end
-
-  subgraph AWS["AWS security and inference plane"]
-    IIC["IAM Identity Center<br/>SAML + SCIM"]:::aws
-    STS["AWS STS<br/>web identity"]:::aws
-    IAM["Least-privilege roles<br/>and permission sets"]:::aws
-    BR["Amazon Bedrock<br/>Claude inference profiles"]:::aws
-    GR["Bedrock Guardrails"]:::control
-    OBS["API Gateway · Lambda<br/>CloudWatch telemetry"]:::observe
-  end
-
-  U --> ENTRA
-  INTUNE --> POLICY --> DESKTOP
-  ENTRA -->|"SAML sign-in + SCIM groups"| IIC --> IAM
-  DESKTOP -->|"temporary AWS credentials"| IAM
-  ENTRA -->|"OIDC token"| OFFICE --> STS --> IAM
-  IAM --> BR
-  GR -. "evaluates requests and responses" .-> BR
-  DESKTOP -. "optional OTLP/HTTP" .-> OBS
+  User["Managed user"] -->|"Private network"| ALB["Internal Application Load Balancer"]
+  ALB --> Gateway["Claude Apps Gateway<br/>ECS Fargate"]
+  ALB --> Admin["Private admin console<br/>ECS Fargate"]
+  User -->|"OIDC sign-in"| Entra["Microsoft Entra ID"]
+  Entra --> Gateway
+  Gateway --> RDS["RDS PostgreSQL"]
+  Gateway --> VPCE["Bedrock Runtime<br/>interface VPC endpoint"]
+  VPCE --> Bedrock["Amazon Bedrock<br/>approved Claude profiles"]
+  Gateway --> CW["CloudWatch<br/>logs and metrics"]
+  Admin -->|"Authorized administration"| Gateway
 ```
 
-The design deliberately separates three concerns:
+## Identity model
 
-| Plane | Responsibility | Primary controls |
-|---|---|---|
-| Identity | Establish who may use Claude through AWS | Entra groups, SAML, SCIM, OIDC audience checks, IAM Identity Center assignments |
-| Endpoint | Deliver and constrain the client experience | Intune application deployment, managed preferences, compliance and remediation |
-| Inference | Authorize models and govern prompts/responses | IAM least privilege, Bedrock inference profiles, Guardrails, CloudTrail and telemetry |
+The deployment operator signs in to AWS and Microsoft Entra using local CLI sessions. The deployer uses those sessions to create resources but does not store their access tokens.
 
-## Design goals
+The deployer creates a dedicated, single-tenant Entra OIDC application with assignment required and two app roles:
 
-- Use workforce SSO and short-lived AWS credentials; never distribute static AWS access keys.
-- Expose only approved Claude models and regions.
-- Apply the same entitlement group across identity, endpoint deployment, and application access.
-- Keep Desktop and Office authentication paths separate and auditable.
-- Support centralized policy, usage limits, safety controls, and operational telemetry.
-- Provide reusable examples without publishing organization-specific identifiers or credentials.
+- `ClaudeGateway.User`
+- `ClaudeGateway.Admin`
 
-Non-goals include unrestricted model access, mobile enrollment, and Outlook Bedrock Direct support. The Apps Gateway subproject is a deployable reference baseline; it still requires organization-specific production review and live validation.
+End users authenticate only with Entra. The gateway's ECS task role invokes Amazon Bedrock on their behalf, so users receive no AWS identity or credentials.
 
-## Two supported access patterns
+## Prerequisites
 
-This repository now keeps the original direct-Bedrock design and the Apps Gateway
-design as alternatives:
+### Deployment workstation
 
-| Pattern | End-user identity | Best fit |
-|---|---|---|
-| Direct Bedrock | IAM Identity Center temporary AWS credentials | Managed clients that can hold an AWS session |
-| Apps Gateway | Entra OIDC gateway token; no end-user AWS identity | Central policy, spend controls, telemetry and private admin UI |
+- AWS CLI with a deploy-capable profile or session.
+- Azure CLI with authority to manage the dedicated Entra application.
+- Node.js 20+, Docker, `jq`, `curl`, GnuPG, OpenSSL, and `uuidgen`.
 
-The shared VPN/private-network prerequisite remains useful for the gateway pattern.
-The gateway deployment imports that network rather than creating it.
+### Existing AWS environment
 
-## Identity and request flows
+- A VPC with DNS support and DNS hostnames enabled.
+- Two private application subnets in distinct Availability Zones with outbound HTTPS to Entra.
+- Two isolated database subnets in distinct Availability Zones.
+- Private DNS, two internal hostnames, and a matching ACM certificate.
+- AWS Client VPN or another private access path to the internal load balancer.
+- Amazon Bedrock access and the configured AU inference profiles in `ap-southeast-2`.
 
-### Claude Desktop
+The wizard validates this contract before deployment. See [VPN prerequisite](claude-apps-gateway/docs/vpn-prerequisite.md), [connectivity](claude-apps-gateway/docs/connectivity.md), and [known gotchas](claude-apps-gateway/docs/gotchas.md).
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor User
-  participant CD as Claude Desktop
-  participant Entra as Microsoft Entra ID
-  participant IIC as AWS IAM Identity Center
-  participant BR as Amazon Bedrock
-  participant GR as Bedrock Guardrail
+## Redeploy and remove
 
-  User->>CD: Open managed Claude client
-  CD->>IIC: Begin interactive AWS sign-in
-  IIC->>Entra: Redirect for SAML authentication
-  Entra-->>IIC: Signed assertion for entitled user
-  IIC-->>CD: Short-lived role credentials
-  CD->>BR: Invoke approved inference profile
-  BR->>GR: Evaluate governed content
-  GR-->>BR: Allow, mask, or block
-  BR-->>CD: Stream governed response
+To apply source or configuration changes, rerun:
+
+```bash
+cd Claude-on-Bedrock/claude-apps-gateway
+./deploy.sh
 ```
 
-Entra remains the source of workforce identity. SCIM synchronizes selected users and groups into IAM Identity Center; account assignments map the synchronized pilot group to a Bedrock-only permission set.
+To remove only resources owned by the gateway stack:
 
-### Claude for Office
+```bash
+./destroy.sh
+```
 
-The Office add-in uses a distinct trust path:
+The imported VPC, VPN, subnets, hosted zone, and certificate remain. Read the [teardown guide](claude-apps-gateway/docs/teardown.md) before deleting retained database data or the Entra application.
 
-1. The add-in obtains an Entra OIDC token for its registered application audience.
-2. AWS STS validates the tenant issuer and exact audience through an IAM OIDC provider.
-3. `AssumeRoleWithWebIdentity` returns temporary credentials for a dedicated Office role.
-4. The role may invoke only approved Bedrock inference profiles and Guardrails.
+## First deployment checks
 
-This separation prevents Microsoft Graph connector permissions, Desktop federation, and Office role assumption from collapsing into one oversized identity boundary.
+While connected to the private network:
 
-## Security architecture
+```bash
+curl -fsS "https://${GATEWAY_HOSTNAME}/.well-known/oauth-authorization-server"
+curl -fsS "https://${ADMIN_HOSTNAME}/healthz"
+claude /login
+```
 
-### Authorization layers
-
-| Layer | Recommended boundary |
-|---|---|
-| Entra | Assignment-required enterprise apps and a dedicated pilot group |
-| IAM Identity Center | Group-to-account assignment with a Bedrock-specific permission set |
-| Office federation | Tenant-specific issuer plus exact OIDC `aud` condition |
-| IAM | `InvokeModel` and streaming only for approved model/profile ARNs |
-| Guardrails | Versioned content policy; explicit `ApplyGuardrail` permission where required |
-| Endpoint | Machine-level managed policy; disable unmanaged connectors/extensions as needed |
-| Telemetry | Authenticated ingestion, short retention, least-privilege access, prompt capture off by default |
-
-### Trust boundaries and principal risks
-
-| Risk | Design response |
-|---|---|
-| Long-lived credentials leak | Interactive SSO and STS temporary sessions only |
-| User selects an unapproved model | Allowlist in managed configuration and resource-scoped IAM policy |
-| Office token used by another app | Exact issuer and audience match in role trust policy |
-| Safety policy bypass | Bedrock account-level or request-level Guardrail enforcement |
-| Configuration drift | Intune detection/remediation scripts and managed-policy reporting |
-| Sensitive prompt data in logs | Data minimization, authenticated OTLP endpoint, short retention, restricted log access |
-| Public repository disclosure | Example identifiers, secret-file ignores, and pre-commit secret scanning |
-
-## Endpoint configuration
-
-The examples under `managed-config/` and `intune-windows/` cover:
-
-- Bedrock provider and interactive IAM Identity Center sign-in.
-- Fixed region, account, permission-set, and inference-profile values.
-- Cowork and Code availability.
-- Optional Microsoft 365 local connector policy.
-- Extension and user-managed MCP restrictions.
-- Per-device token-window controls.
-- Optional Guardrail invocation headers.
-- Optional OpenTelemetry export.
-
-Deploy managed configuration before or with the Claude application so first launch enters the intended enterprise inference path.
-
-## Observability
-
-The `cloudwatch-telemetry/` sample accepts authenticated OTLP/HTTP JSON through API Gateway, normalizes it in Lambda, and stores operational events in CloudWatch Logs. Its dashboard demonstrates token usage, errors, latency, and estimated cost.
-
-For production, prefer an enterprise OpenTelemetry collector or gateway, encrypt data in transit and at rest, restrict prompt/tool-event collection, define retention explicitly, and document who can query telemetry. CloudTrail remains the authoritative AWS control-plane audit source.
+Verify that an assigned user can invoke approved models, an unassigned user is rejected, an administrator can open the console, spend controls persist, and CloudWatch receives logs and metrics.
 
 ## Repository map
 
 | Path | Purpose |
 |---|---|
-| `managed-config/` | Sanitized Windows registry and macOS configuration-profile examples |
-| `intune-windows/` | Policy application, detection, platform enablement, and upload helpers |
-| `office-addin-bedrock/` | Office manifest examples, IAM trust/invoke policy shapes, rollout runbook |
-| `cloudwatch-telemetry/` | Optional telemetry ingestion demo and dashboard |
-| `claude-apps-gateway/` | Redeployable Entra OIDC + private ECS gateway/admin-console baseline |
-| `guardrail-*.json` | Guardrail creation, enforcement, and harmless test payload examples |
-| `setup-intune-*.ps1` | Intune baseline automation examples |
-| `Claude Desktop Bedrock High Level Deployment Guide.md` | Deployment and validation walkthrough |
-| `LEARNING_JOURNAL.md` | Sanitized implementation decisions and operational lessons |
+| `claude-apps-gateway/deploy.sh` | Interactive AWS and Entra deployment orchestrator |
+| `claude-apps-gateway/destroy.sh` | Guarded stack teardown |
+| `claude-apps-gateway/.env.example` | Non-secret deployment contract |
+| `claude-apps-gateway/cdk/` | Existing-VPC AWS CDK stack and gateway image |
+| `claude-apps-gateway/admin-console/` | Private administrative web interface |
+| `claude-apps-gateway/docs/` | Deployment, networking, operations, and teardown guidance |
+| `claude-apps-gateway/workshop/` | Focused capability walkthroughs |
+| `claude-apps-gateway/UPSTREAM.md` | AWS sample sources, pinned commits, and licences |
 
-## Deployment order
+## Security and data handling
 
-```mermaid
-flowchart LR
-  A["1 · Establish Entra pilot group"] --> B["2 · Configure IAM Identity Center<br/>SAML + SCIM"]
-  B --> C["3 · Create scoped AWS<br/>permission sets and roles"]
-  C --> D["4 · Enable approved Bedrock<br/>models and Guardrails"]
-  D --> E["5 · Customize and validate<br/>managed configuration"]
-  E --> F["6 · Deploy with Intune<br/>to pilot devices"]
-  F --> G["7 · Validate Desktop and Office<br/>end to end"]
-  G --> H["8 · Enable telemetry, alerts,<br/>and broader rollout"]
-```
+- `.env` contains deployment identifiers only and is ignored by Git.
+- Entra client secrets are written directly to AWS Secrets Manager.
+- AWS and Entra session tokens are not written to the repository.
+- The browser receives an opaque admin session cookie rather than a gateway bearer token.
+- Exposed models map to an explicit approved inference-profile allowlist.
 
-Use a pilot ring first. Validate sign-in, model invocation, Guardrail behavior, policy reporting, CloudTrail attribution, endpoint compliance, rollback, and access removal before expanding scope.
+## Attribution
 
-## Customize safely
-
-Replace example values only in a private deployment branch or secure delivery pipeline:
-
-| Example | Replace with |
-|---|---|
-| `123456789012` | AWS account ID |
-| `00000000-0000-4000-8000-000000000000` | Entra tenant ID |
-| `d-xxxxxxxxxx` | IAM Identity Center start URL identifier |
-| `abcdefghijkl` / `mnopqrstuvwx` | Bedrock Guardrail IDs |
-| `example.com` / `Example Corp` | Approved organization values |
-
-Do not commit SCIM bearer tokens, OAuth tokens, AWS keys, certificates, rendered telemetry headers, API keys, or real user identities. Store secrets in AWS Systems Manager Parameter Store, Secrets Manager, or the organization’s approved vault.
-
-## Validation checklist
-
-- JSON and XML parse successfully.
-- PowerShell scripts pass static analysis and are tested in a disposable tenant/device ring.
-- Office manifests pass `office-addin-manifest validate` after real values are injected.
-- IAM policies pass Access Analyzer and contain the exact intended resources.
-- Entra provisioning and IAM Identity Center assignments contain only approved groups.
-- Bedrock requests succeed for allowed content and are blocked by the test Guardrail marker.
-- CloudTrail shows the expected federated or web-identity principal.
-- A repository secret scanner reports no credentials or organization-specific identifiers.
-
-## Operational notes
-
-- Region and model availability vary; align the client region, inference profile, IAM resources, and Guardrail region.
-- Microsoft Graph `beta` endpoints appear in some examples and require additional change control.
-- Dynamic group evaluation, SCIM provisioning, Intune delivery, and Office manifest propagation are asynchronous.
-- Example policies are a starting point, not a compliance certification. Review them with cloud security, identity, endpoint, privacy, and legal owners.
-
-## License and trademarks
-
-No license is granted unless a `LICENSE` file is added. Claude and Anthropic are trademarks of Anthropic PBC; Amazon Bedrock and AWS are trademarks of Amazon Web Services; Microsoft, Entra, Intune, and Microsoft 365 are trademarks of Microsoft.
+See [`claude-apps-gateway/UPSTREAM.md`](claude-apps-gateway/UPSTREAM.md) for the AWS sample sources and retained licences. Claude and Anthropic are trademarks of Anthropic PBC; Amazon Bedrock and AWS are trademarks of Amazon Web Services; Microsoft and Entra are trademarks of Microsoft.
