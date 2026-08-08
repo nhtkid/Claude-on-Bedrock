@@ -82,6 +82,11 @@ Prerequisites:
 - Bedrock access and Anthropic first-time-use/Marketplace prerequisites completed.
 - The exact `au.anthropic.*` inference profiles enabled in `ap-southeast-2`.
 
+`deploy.sh` checks these workstation tools before collecting configuration. On
+macOS with Homebrew it offers to install supported missing packages and can open
+Docker Desktop. Run `./scripts/check-prerequisites.sh --check-only` for a
+read-only report.
+
 Start the wizard:
 
 ```bash
@@ -151,6 +156,7 @@ npm test -- --runInBand
 go test configure-and-run.go configure-and-run_test.go
 
 cd ..
+bash test/prerequisites.test.sh
 bash test/stamp-config.test.sh
 
 cd admin-console
@@ -166,6 +172,7 @@ An end-to-end deployment must additionally validate VPN DNS, TLS, OIDC login, a 
 | Path | Purpose |
 |---|---|
 | `deploy.sh` | Interactive AWS + Entra deployment orchestrator |
+| `scripts/check-prerequisites.sh` | Workstation checker and optional macOS bootstrap |
 | `destroy.sh` | Guarded stack teardown; imported prerequisites remain |
 | `.env.example` | Non-secret deployment contract |
 | `cdk/` | Existing-VPC CDK stack and hardened gateway image |

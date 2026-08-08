@@ -14,7 +14,7 @@ cd Claude-on-Bedrock/claude-apps-gateway
 ./deploy.sh
 ```
 
-The deployer creates `.env` automatically, prompts for an AWS profile and missing configuration, starts AWS and Entra sign-in when required, validates the prerequisites, and asks for confirmation before changing either environment. A failed preflight or deployment can be corrected and rerun with the same `.env`.
+The deployer first checks the workstation. On macOS with Homebrew it offers to install supported missing tools and can open Docker Desktop; otherwise it exits with clear installation guidance. It then creates `.env` automatically, prompts for an AWS profile and missing configuration, starts AWS and Entra sign-in when required, validates the cloud prerequisites, and asks for confirmation before changing either environment. A failed preflight or deployment can be corrected and rerun with the same `.env`.
 
 For the full input list and first-deployment checks, see the [deployment guide](claude-apps-gateway/docs/deployment.md).
 
@@ -104,6 +104,13 @@ sequenceDiagram
 - Azure CLI with authority to manage the dedicated Entra application.
 - Node.js 20+, Docker, `jq`, `curl`, GnuPG, OpenSSL, and `uuidgen`.
 
+Check the workstation without installing or launching anything:
+
+```bash
+cd Claude-on-Bedrock/claude-apps-gateway
+./scripts/check-prerequisites.sh --check-only
+```
+
 ### Existing AWS environment
 
 - A VPC with DNS support and DNS hostnames enabled.
@@ -168,6 +175,7 @@ Verify that an assigned user can invoke approved models, an unassigned user is r
 | Path | Purpose |
 |---|---|
 | `claude-apps-gateway/deploy.sh` | Interactive AWS and Entra deployment orchestrator |
+| `claude-apps-gateway/scripts/check-prerequisites.sh` | Workstation checker and optional macOS bootstrap |
 | `claude-apps-gateway/destroy.sh` | Guarded stack teardown |
 | `claude-apps-gateway/.env.example` | Non-secret deployment contract |
 | `claude-apps-gateway/cdk/` | Existing-VPC AWS CDK stack and gateway image |

@@ -12,6 +12,10 @@ info() { printf '==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+PREREQUISITE_CHECKER="${ROOT_DIR}/scripts/check-prerequisites.sh"
+[[ -f "${PREREQUISITE_CHECKER}" ]] || die "Missing prerequisite checker: ${PREREQUISITE_CHECKER}"
+bash "${PREREQUISITE_CHECKER}"
+
 if [[ ! -f "${CONFIG_FILE}" ]]; then
   cp "${ROOT_DIR}/.env.example" "${CONFIG_FILE}"
   chmod 600 "${CONFIG_FILE}"
@@ -72,12 +76,6 @@ confirm() {
   read -r -p "$1 [y/N]: " answer
   [[ "${answer}" =~ ^[Yy]$ ]] || die "Deployment cancelled."
 }
-
-for command_name in aws az curl docker gpg jq node npm npx openssl uuidgen; do
-  command -v "${command_name}" >/dev/null 2>&1 || die "Required command not found: ${command_name}"
-done
-NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
-[[ "${NODE_MAJOR}" -ge 20 ]] || die "Node.js 20 or later is required by the current AWS CDK."
 
 prompt_optional AWS_PROFILE "AWS CLI profile for deployment"
 prompt_required AWS_REGION "AWS deployment region" "ap-southeast-2"
