@@ -39,7 +39,8 @@ jq -e '
 ' "${STATE_FILE}" >/dev/null
 
 rg -q 'AWS CLI profile.*not an AWS username' "${ROOT_DIR}/deploy.sh"
-rg -q 'authenticated as the AWS account root user' "${ROOT_DIR}/deploy.sh"
+rg -q 'authenticated as the AWS account root user.*Deployment will continue' "${ROOT_DIR}/deploy.sh"
+! rg -q 'root deployment is intentionally blocked' "${ROOT_DIR}/deploy.sh"
 rg -q -- '--all-created' "${ROOT_DIR}/destroy.sh"
 rg -q -- '--dry-run' "${ROOT_DIR}/destroy.sh"
 rg -q 'Imported assets:.*retain VPC, VPN, subnets, routes, hosted zone and certificate' "${ROOT_DIR}/destroy.sh"
