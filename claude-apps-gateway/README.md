@@ -90,9 +90,14 @@ read-only report.
 Start the wizard:
 
 ```bash
-cp .env.example .env
 ./deploy.sh
 ```
+
+The wizard creates `.env` when needed, lists available AWS CLI profiles and
+cloud resources, explains every input, and supplies examples/defaults. It starts
+AWS IAM Identity Center and Entra device-code login when required and rejects an
+AWS root-user session. AWS network, DNS, TLS, egress, and Bedrock checks complete
+before the first deployment write.
 
 The deployer:
 
@@ -104,6 +109,10 @@ The deployer:
 6. Builds and pushes content-addressed gateway and admin images.
 7. Deploys ECS, ALB, RDS, IAM, secrets, DNS and optional endpoints with CDK.
 8. Writes a newly created/rotated OIDC client secret directly to Secrets Manager and restarts the gateway.
+
+At exit—success or failure—it writes `deployment-summary.json`, a non-secret
+inventory containing the run phase, target account, stack status and resources,
+Entra IDs, endpoints, imported prerequisites, images, and cleanup command.
 
 `.env` contains only deployment identifiers and is gitignored. Entra client secrets, AWS tokens and gateway secrets are never written to it.
 
@@ -118,6 +127,27 @@ Run `./deploy.sh` again with the same `.env`:
 - `ENABLED_MODEL_IDS` in `.env` is the declarative baseline; a full redeploy resets the live admin selection to that value.
 
 Set `RETAIN_DATA=true` before storing durable spend/audit data that must survive stack replacement. It enables RDS deletion protection, seven-day backups and snapshot-on-removal. The default `false` is intended for early experiments and clean teardown.
+
+## Cleanup and interrupted runs
+
+Preview the full scope, then remove deployer-owned resources:
+
+```bash
+./destroy.sh --all-created --dry-run
+./destroy.sh --all-created
+```
+
+The journal is updated after each material creation step, so cleanup works when
+only the Entra application, the ECR bootstrap pass, or part of the stack exists.
+Full cleanup removes the gateway stack, its deployer-owned Entra application,
+local image references, and generated build artifacts. It archives the journal
+(and `.env` when the wizard created it) under `.cleanup-archive/`.
+
+Imported VPC/VPN resources, subnets, route tables, hosted zone, certificate, AWS
+profile, and workstation tools are never removed. `CDKToolkit` is retained by
+default because it can be shared; the separately guarded
+`--include-cdk-bootstrap` option works only when the journal proves this deployer
+created it. See [teardown](docs/teardown.md).
 
 ## Admin console
 
@@ -173,7 +203,7 @@ An end-to-end deployment must additionally validate VPN DNS, TLS, OIDC login, a 
 |---|---|
 | `deploy.sh` | Interactive AWS + Entra deployment orchestrator |
 | `scripts/check-prerequisites.sh` | Workstation checker and optional macOS bootstrap |
-| `destroy.sh` | Guarded stack teardown; imported prerequisites remain |
+| `destroy.sh` | Journal-driven cleanup for complete or partial runs |
 | `.env.example` | Non-secret deployment contract |
 | `cdk/` | Existing-VPC CDK stack and hardened gateway image |
 | `admin-console/` | Private FastAPI admin interface |
