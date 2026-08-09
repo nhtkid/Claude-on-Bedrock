@@ -1,41 +1,65 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib';
+import { AccessStack } from '../lib/access-stack';
 import { GatewayStack } from '../lib/claude-gateway-stack';
+import { deploymentConfigFromApp } from '../lib/deployment-config';
+import { NetworkStack } from '../lib/network-stack';
 
 const app = new cdk.App();
-const context = (key: string): string | undefined => app.node.tryGetContext(key);
-const csv = (key: string): string[] | undefined => {
-  const value = context(key);
-  return value ? value.split(',').map((item) => item.trim()).filter(Boolean) : undefined;
-};
+const config = deploymentConfigFromApp(app);
+const env = { account: process.env.CDK_DEFAULT_ACCOUNT, region: config.region };
 
-const region = context('region') ?? process.env.CDK_DEFAULT_REGION ?? 'ap-southeast-2';
-const claudeVersion = context('claudeVersion') ?? '2.1.218';
-
-new GatewayStack(app, 'ClaudeGatewayStack', {
-  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region },
-  description: 'Private Claude Apps Gateway on Amazon Bedrock with Microsoft Entra ID',
-  gatewayName: context('gatewayName'),
-  bedrockRegion: context('bedrockRegion') ?? region,
-  publicUrl: context('publicUrl'),
-  adminPublicUrl: context('adminPublicUrl'),
-  imageTag: context('imageTag') ?? claudeVersion,
-  adminImageTag: context('adminImageTag') ?? 'latest',
-  certArn: context('certArn'),
-  zoneName: context('zoneName'),
-  zoneId: context('zoneId'),
-  vpcId: context('vpcId'),
-  vpcCidr: context('vpcCidr'),
-  availabilityZones: csv('availabilityZones'),
-  appSubnetIds: csv('appSubnetIds'),
-  dbSubnetIds: csv('dbSubnetIds'),
-  appSubnetRouteTableIds: csv('appSubnetRouteTableIds'),
-  ingressSecurityGroupId: context('ingressSecurityGroupId'),
-  ingressCidr: context('ingressCidr'),
-  createVpcEndpoints: context('createVpcEndpoints') !== 'false',
-  adminRole: context('adminRole') ?? 'ClaudeGateway.Admin',
-  enabledModelIds: csv('enabledModelIds'),
-  imageReady: context('imageReady') !== 'false',
+const network = new NetworkStack(app, 'ClaudeGatewayNetworkStack', {
+  env,
+  description: 'Claude Apps Gateway network: VPC and complete subnet tiers',
+  config,
 });
+
+const access = new AccessStack(app, 'ClaudeGatewayAccessStack', {
+  env,
+  description: 'Claude Apps Gateway private access, endpoints, DNS and TLS',
+  config,
+  network,
+});
+access.addStackDependency(network);
+
+const runtimeTaskSubnets = config.mode === 'express'
+  ? network.appSubnets.slice(0, 1)
+  : network.appSubnets;
+
+const runtime = new GatewayStack(app, 'ClaudeGatewayStack', {
+  env,
+  description: 'Private Claude Apps Gateway on Amazon Bedrock with Microsoft Entra ID',
+  gatewayName: config.gatewayName,
+  bedrockRegion: config.region,
+  publicUrl: `https://${config.gatewayHostname}`,
+  adminPublicUrl: `https://${config.adminHostname}`,
+  imageTag: config.imageTag,
+  adminImageTag: config.adminImageTag,
+  vpc: network.vpc,
+  appSubnets: network.appSubnets,
+  dbSubnets: network.dbSubnets,
+  taskSubnets: runtimeTaskSubnets,
+  certificate: access.certificate,
+  privateZone: access.privateZone,
+  ingressSecurityGroup: access.ingressSecurityGroup,
+  ingressCidr: access.ingressCidr,
+  gatewayAdditionalSecurityGroups: access.gatewayEndpointClientSecurityGroup
+    ? [access.gatewayEndpointClientSecurityGroup]
+    : [],
+  adminAdditionalSecurityGroups: access.adminEndpointClientSecurityGroup
+    ? [access.adminEndpointClientSecurityGroup]
+    : [],
+  createVpcEndpoints: false,
+  gatewayTaskCount: config.gatewayTaskCount,
+  adminTaskCount: config.adminTaskCount,
+  rdsMultiAz: config.rdsMultiAz,
+  retainData: config.retainData,
+  enabledModelIds: config.enabledModelIds,
+  adminRole: config.adminRole,
+  imageReady: config.imageReady,
+  deploymentId: config.deploymentId,
+});
+if (config.imageReady) runtime.addStackDependency(access);
 
 app.synth();

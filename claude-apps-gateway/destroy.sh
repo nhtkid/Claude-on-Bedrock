@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
-# Reconcile and remove deployer-owned resources after complete or partial runs.
-# Imported VPC, VPN, subnets, route tables, hosted zone and certificate remain.
+# Delete only resources whose journal origin proves deployment ownership.
 
 set -euo pipefail
-
 export AWS_PAGER=""
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${CONFIG_FILE:-${ROOT_DIR}/.env}"
 STATE_FILE="${STATE_FILE:-${ROOT_DIR}/.deployment-state.json}"
 SUMMARY_FILE="${SUMMARY_FILE:-${ROOT_DIR}/deployment-summary.json}"
-LIFECYCLE_LIB="${ROOT_DIR}/scripts/deployment-state.sh"
-STACK_NAME="ClaudeGatewayStack"
 ALL_CREATED=false
 PURGE_LOCAL=false
 INCLUDE_CDK_BOOTSTRAP=false
@@ -25,17 +21,14 @@ usage() {
   cat <<'USAGE'
 Usage: ./destroy.sh [options]
 
-  --all-created           Delete the gateway stack, its dedicated Entra app,
-                          and generated local artifacts. Works after partial runs.
-  --purge-local           Also remove generated local build artifacts (implied by
-                          --all-created); configuration and journals are archived.
-  --include-cdk-bootstrap Delete CDKToolkit only if the journal proves this deployer
-                          created it. This is opt-in because CDK bootstrap is shared.
-  --dry-run               Show the resolved cleanup scope without deleting anything.
+  --all-created           Delete every journaled deployer-owned runtime, access,
+                          network and external resource. Imported resources stay.
+  --purge-local           Remove generated local artifacts; archive state/config.
+  --include-cdk-bootstrap Delete CDKToolkit only when the journal proves ownership.
+  --dry-run               Print the ownership-resolved plan; change nothing.
   -h, --help              Show this help.
 
-With no options, only ClaudeGatewayStack is deleted. Imported VPN/network, DNS zone,
-certificate and workstation tools are always retained.
+With no options, only the deployer-owned ClaudeGatewayStack runtime is deleted.
 USAGE
 }
 
@@ -51,181 +44,237 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-command -v jq >/dev/null 2>&1 || die "jq is required to read the deployment journal."
-[[ -f "${LIFECYCLE_LIB}" ]] || die "Missing lifecycle helper: ${LIFECYCLE_LIB}"
-# shellcheck disable=SC1090
-source "${LIFECYCLE_LIB}"
-
+command -v jq >/dev/null 2>&1 || die 'jq is required for ownership-safe cleanup.'
+[[ -f "${STATE_FILE}" || -f "${CONFIG_FILE}" ]] \
+  || die 'No configuration or deployment journal exists; ownership cannot be proven.'
+# shellcheck disable=SC1091
+source "${ROOT_DIR}/scripts/deployment-state.sh"
+if [[ -f "${STATE_FILE}" ]]; then deployment_state_merge "${STATE_FILE}" '{}'; fi
 if [[ -f "${CONFIG_FILE}" ]]; then
   # shellcheck disable=SC1090
   source "${CONFIG_FILE}"
 fi
 STATE_JSON='{}'
-if [[ -f "${STATE_FILE}" ]] && jq -e . "${STATE_FILE}" >/dev/null 2>&1; then
-  STATE_JSON="$(cat "${STATE_FILE}")"
-fi
-[[ -f "${CONFIG_FILE}" || -f "${STATE_FILE}" ]] \
-  || die "No .env or deployment journal exists. There is no safely attributable deployment to clean up."
-
+[[ -f "${STATE_FILE}" ]] && STATE_JSON="$(cat "${STATE_FILE}")"
 state_value() { printf '%s' "${STATE_JSON}" | jq -r "$1 // empty"; }
+
 AWS_REGION="${AWS_REGION:-$(state_value '.aws.region')}"
 AWS_REGION="${AWS_REGION:-ap-southeast-2}"
 AWS_PROFILE="${AWS_PROFILE:-$(state_value '.aws.profile')}"
-STACK_NAME="$(state_value '.cloudformation.stack_name')"
-STACK_NAME="${STACK_NAME:-ClaudeGatewayStack}"
 EXPECTED_ACCOUNT_ID="$(state_value '.aws.account_id')"
-ENTRA_TENANT_ID="${ENTRA_TENANT_ID:-$(state_value '.entra.tenant_id')}"
-OIDC_CLIENT_ID="${OIDC_CLIENT_ID:-$(state_value '.entra.client_id')}"
-ENTRA_APP_MANAGED="${ENTRA_APP_MANAGED:-$(state_value '.entra.managed_by_deployer')}"
-ENTRA_APP_MANAGED="${ENTRA_APP_MANAGED:-false}"
-BOOTSTRAP_MANAGED="$(state_value '.cdk_bootstrap.created_by_deployer')"
-BOOTSTRAP_MANAGED="${BOOTSTRAP_MANAGED:-false}"
+DEPLOYMENT_ID="${DEPLOYMENT_ID:-$(state_value '.deployment.id')}"
 export AWS_REGION AWS_DEFAULT_REGION="${AWS_REGION}"
 [[ -n "${AWS_PROFILE}" ]] && export AWS_PROFILE
 
-command -v aws >/dev/null 2>&1 || die "AWS CLI is required for cleanup."
+command -v aws >/dev/null 2>&1 || die 'AWS CLI is required for cleanup.'
 if ! aws sts get-caller-identity >/dev/null 2>&1; then
-  if [[ -n "${AWS_PROFILE}" ]]; then
-    if [[ -n "$(aws configure get login_session --profile "${AWS_PROFILE}" 2>/dev/null || true)" ]]; then
-      [[ "${NON_INTERACTIVE:-false}" != "true" ]] \
-        || die "AWS console-login session is expired. Run: aws login --remote --profile '${AWS_PROFILE}' --region '${AWS_REGION}'"
-      info "AWS console-login session is expired; starting cross-device sign-in for profile ${AWS_PROFILE}."
-      aws logout --profile "${AWS_PROFILE}" >/dev/null 2>&1 || true
-      aws login --remote --profile "${AWS_PROFILE}" --region "${AWS_REGION}" || die "AWS sign-in failed."
-    else
-      info "AWS session is missing or expired; starting IAM Identity Center sign-in for profile ${AWS_PROFILE}."
-      aws sso login --profile "${AWS_PROFILE}" || die "AWS sign-in failed."
-    fi
+  if [[ -n "${AWS_PROFILE}" && -n "$(aws configure get login_session --profile "${AWS_PROFILE}" 2>/dev/null || true)" ]]; then
+    [[ "${NON_INTERACTIVE:-false}" != 'true' ]] \
+      || die "Session expired. Run aws login --remote --profile '${AWS_PROFILE}' --region '${AWS_REGION}'."
+    aws logout --profile "${AWS_PROFILE}" >/dev/null 2>&1 || true
+    aws login --remote --profile "${AWS_PROFILE}" --region "${AWS_REGION}"
+  elif [[ -n "${AWS_PROFILE}" ]]; then
+    aws sso login --profile "${AWS_PROFILE}"
   fi
 fi
-aws sts get-caller-identity >/dev/null 2>&1 || die "AWS authentication is required for cleanup."
+aws sts get-caller-identity >/dev/null 2>&1 || die 'AWS authentication is required for cleanup.'
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 CALLER_ARN="$(aws sts get-caller-identity --query Arn --output text)"
-if [[ "${CALLER_ARN}" == *:root ]]; then
-  warn "Cleanup is authenticated as the AWS account root user. Continuing for this test environment; a named administrative role/profile is strongly recommended."
-fi
 [[ -z "${EXPECTED_ACCOUNT_ID}" || "${ACCOUNT_ID}" == "${EXPECTED_ACCOUNT_ID}" ]] \
   || die "Current AWS account ${ACCOUNT_ID} does not match journal account ${EXPECTED_ACCOUNT_ID}."
+[[ "${CALLER_ARN}" != *:root ]] \
+  || warn 'Cleanup is authenticated as AWS root. Continuing only within the journaled deployment scope.'
 
-STACK_EXISTS=false
-STACK_STATUS="NOT_FOUND"
-if aws cloudformation describe-stacks --stack-name "${STACK_NAME}" >/dev/null 2>&1; then
-  STACK_EXISTS=true
-  STACK_STATUS="$(aws cloudformation describe-stacks --stack-name "${STACK_NAME}" --query 'Stacks[0].StackStatus' --output text)"
-fi
+owned_stack_names() {
+  if [[ "${ALL_CREATED}" == 'true' ]]; then
+    printf '%s' "${STATE_JSON}" | jq -r '
+      ["ClaudeGatewayStack","ClaudeGatewayAccessStack","ClaudeGatewayNetworkStack"][] as $wanted
+      | select(any(. as $root | ($root.cloudformation.stacks // [] )[]?;
+          .name == $wanted and .origin == "created_by_deployment")) | $wanted'
+  else
+    printf '%s' "${STATE_JSON}" | jq -r '
+      (.cloudformation.stacks // [])[]
+      | select(.name == "ClaudeGatewayStack" and .origin == "created_by_deployment") | .name'
+  fi
+}
 
-DELETE_ENTRA=false
-if [[ "${ALL_CREATED}" == "true" && "${ENTRA_APP_MANAGED}" == "true" && -n "${OIDC_CLIENT_ID}" ]]; then
-  DELETE_ENTRA=true
-fi
+STACKS_TO_DELETE="$(owned_stack_names)"
+CREATED_COUNT="$(printf '%s' "${STATE_JSON}" | jq '[.resources[]? | select(.origin=="created_by_deployment")] | length')"
+EXTERNAL_COUNT="$(printf '%s' "${STATE_JSON}" | jq '[.resources[]? | select(.origin=="created_outside_gateway_stack")] | length')"
+IMPORTED_COUNT="$(printf '%s' "${STATE_JSON}" | jq '[.resources[]? | select(.origin=="imported_reused")] | length')"
 
-printf '\nCleanup plan\n'
-printf '  AWS caller:       %s\n' "${CALLER_ARN}"
-printf '  AWS account:      %s (%s)\n' "${ACCOUNT_ID}" "${AWS_REGION}"
-printf '  Gateway stack:    %s [%s]\n' "${STACK_NAME}" "${STACK_STATUS}"
-printf '  Dedicated Entra:  %s\n' "$([[ "${DELETE_ENTRA}" == "true" ]] && printf 'delete %s' "${OIDC_CLIENT_ID}" || printf 'retain/not recorded')"
-printf '  Local artifacts:  %s\n' "$([[ "${PURGE_LOCAL}" == "true" ]] && printf 'remove; archive journal/config' || printf 'retain')"
-printf '  CDK bootstrap:    %s\n' "$([[ "${INCLUDE_CDK_BOOTSTRAP}" == "true" ]] && printf 'delete if deployer-owned' || printf 'retain (shared prerequisite)')"
-printf '  Imported assets:  retain VPC, VPN, subnets, routes, hosted zone and certificate\n\n'
+printf '\nCleanup plan resolved from schema-v%s ownership journal\n' "$(state_value '.schema_version')"
+printf '  AWS caller:        %s\n' "${CALLER_ARN}"
+printf '  AWS account:       %s (%s)\n' "${ACCOUNT_ID}" "${AWS_REGION}"
+printf '  Deployment ID:     %s\n' "${DEPLOYMENT_ID:-legacy}"
+printf '  Stack resources:   %s deployer-owned\n' "${CREATED_COUNT}"
+printf '  External resources:%s deployer-owned\n' "${EXTERNAL_COUNT}"
+printf '  Imported resources:%s retained\n' "${IMPORTED_COUNT}"
+printf '  Stack order:       %s\n' "$(printf '%s' "${STACKS_TO_DELETE}" | tr '\n' ' ')"
+printf '  Imported assets:   always retained; no ownership is inferred from .env IDs\n'
+printf '  Local state:       %s\n' "$([[ "${PURGE_LOCAL}" == true ]] && printf 'archive config/state/summary; destroy private keys' || printf retain)"
+printf '  CDK bootstrap:     %s\n\n' "$([[ "${INCLUDE_CDK_BOOTSTRAP}" == true ]] && printf 'delete only if journaled as owned' || printf retain)"
 
-if [[ "${DRY_RUN}" == "true" ]]; then
-  info "Dry run complete; nothing was changed."
+if [[ "${DRY_RUN}" == 'true' ]]; then
+  info 'Dry run complete; nothing was changed.'
   exit 0
 fi
-if [[ "${NON_INTERACTIVE:-false}" != "true" ]]; then
-  read -r -p "Type ${STACK_NAME} to confirm this cleanup plan: " confirmation
-  [[ "${confirmation}" == "${STACK_NAME}" ]] || die "Cleanup cancelled."
+if [[ "${NON_INTERACTIVE:-false}" != 'true' ]]; then
+  read -r -p "Type ${DEPLOYMENT_ID:-ClaudeGatewayStack} to confirm: " confirmation
+  [[ "${confirmation}" == "${DEPLOYMENT_ID:-ClaudeGatewayStack}" ]] || die 'Cleanup cancelled.'
 fi
 
-if [[ "${STACK_EXISTS}" == "true" ]]; then
-  if [[ "${STACK_STATUS}" == *_IN_PROGRESS ]]; then
-    info "${STACK_NAME} is currently ${STACK_STATUS}; waiting for CloudFormation to reach a deletable state."
-    for attempt in $(seq 1 90); do
-      if ! aws cloudformation describe-stacks --stack-name "${STACK_NAME}" >/dev/null 2>&1; then
-        STACK_EXISTS=false
-        break
-      fi
-      STACK_STATUS="$(aws cloudformation describe-stacks --stack-name "${STACK_NAME}" --query 'Stacks[0].StackStatus' --output text)"
-      [[ "${STACK_STATUS}" != *_IN_PROGRESS ]] && break
+stack_status() {
+  aws cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true
+}
+
+delete_stack() {
+  local stack_name="$1" status db_id deletion_protection
+  status="$(stack_status "${stack_name}")"
+  [[ -n "${status}" ]] || { info "${stack_name} is already absent."; return; }
+  if [[ "${status}" == *_IN_PROGRESS ]]; then
+    info "Waiting for ${stack_name} (${status}) before deletion."
+    for _attempt in $(seq 1 90); do
       sleep 10
+      status="$(stack_status "${stack_name}")"
+      [[ -z "${status}" || "${status}" != *_IN_PROGRESS ]] && break
     done
-    [[ "${STACK_STATUS}" != *_IN_PROGRESS ]] \
-      || die "CloudFormation remained ${STACK_STATUS} for 15 minutes. Inspect its events, then rerun cleanup."
+    [[ "${status}" != *_IN_PROGRESS ]] || die "${stack_name} remained ${status} for 15 minutes."
   fi
-fi
-
-if [[ "${STACK_EXISTS}" == "true" ]]; then
-  DB_INSTANCE_ID="$(aws cloudformation list-stack-resources --stack-name "${STACK_NAME}" \
+  db_id="$(aws cloudformation list-stack-resources --stack-name "${stack_name}" \
     --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId | [0]" \
     --output text 2>/dev/null || true)"
-  if [[ -n "${DB_INSTANCE_ID}" && "${DB_INSTANCE_ID}" != "None" ]]; then
-    DB_DELETION_PROTECTION="$(aws rds describe-db-instances --db-instance-identifier "${DB_INSTANCE_ID}" \
+  if [[ -n "${db_id}" && "${db_id}" != 'None' ]]; then
+    deletion_protection="$(aws rds describe-db-instances --db-instance-identifier "${db_id}" \
       --query 'DBInstances[0].DeletionProtection' --output text 2>/dev/null || true)"
-    if [[ "${DB_DELETION_PROTECTION}" == "True" || "${DB_DELETION_PROTECTION}" == "true" ]]; then
-      die "RDS deletion protection is enabled on ${DB_INSTANCE_ID}. Follow docs/teardown.md before retrying."
-    fi
+    [[ "${deletion_protection}" != 'True' && "${deletion_protection}" != 'true' ]] \
+      || die "RDS deletion protection is enabled on ${db_id}; follow docs/teardown.md."
   fi
-  info "Deleting ${STACK_NAME}. CloudFormation also handles incomplete/rolled-back deployments."
-  aws cloudformation delete-stack --stack-name "${STACK_NAME}"
-  if ! aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"; then
-    aws cloudformation describe-stack-events --stack-name "${STACK_NAME}" \
+  info "Deleting deployer-owned stack ${stack_name}."
+  aws cloudformation delete-stack --stack-name "${stack_name}"
+  if ! aws cloudformation wait stack-delete-complete --stack-name "${stack_name}"; then
+    # shellcheck disable=SC2016 # AWS JMESPath backticks are literals.
+    aws cloudformation describe-stack-events --stack-name "${stack_name}" \
       --query 'StackEvents[?ResourceStatus==`DELETE_FAILED`].[LogicalResourceId,ResourceStatusReason]' \
       --output table >&2 || true
-    deployment_state_record_cleanup "${STATE_FILE}" failed "CloudFormation deletion failed" || true
-    die "CloudFormation cleanup failed; inspect the failed resources shown above, then rerun this command."
+    deployment_state_record_cleanup "${STATE_FILE}" failed "Stack deletion failed: ${stack_name}" || true
+    die "CloudFormation failed to delete ${stack_name}; fix the listed dependency and rerun."
   fi
-else
-  info "Gateway stack is absent; continuing with any journaled Entra/local cleanup."
+}
+
+# Runtime then private access. The network is intentionally held until external
+# hosted-zone associations have been removed below.
+for stack_name in ClaudeGatewayStack ClaudeGatewayAccessStack; do
+  printf '%s\n' "${STACKS_TO_DELETE}" | grep -Fxq "${stack_name}" && delete_stack "${stack_name}"
+done
+
+if [[ "${ALL_CREATED}" == 'true' ]]; then
+  while IFS=$'\t' read -r resource_type physical_id cleanup_action; do
+    [[ -n "${physical_id}" ]] || continue
+    case "${cleanup_action}" in
+      route53_disassociate_vpc)
+        zone_id="${physical_id%%:*}"; vpc_id="${physical_id#*:}"
+        aws route53 disassociate-vpc-from-hosted-zone --hosted-zone-id "${zone_id}" \
+          --vpc "VPCRegion=${AWS_REGION},VPCId=${vpc_id}" >/dev/null 2>&1 || true
+        deployment_state_mark_resource "${STATE_FILE}" "${resource_type}" "${physical_id}" deleted || true
+        ;;
+    esac
+  done < <(printf '%s' "${STATE_JSON}" | jq -r '.resources[]? | select(.origin=="created_outside_gateway_stack") | [.resource_type,.physical_id,.cleanup_action] | @tsv')
+  printf '%s\n' "${STACKS_TO_DELETE}" | grep -Fxq ClaudeGatewayNetworkStack \
+    && delete_stack ClaudeGatewayNetworkStack
+
+  while IFS=$'\t' read -r resource_type physical_id cleanup_action; do
+    [[ -n "${physical_id}" ]] || continue
+    case "${cleanup_action}" in
+      acm_delete_certificate)
+        aws acm delete-certificate --certificate-arn "${physical_id}" >/dev/null 2>&1 || true ;;
+      secretsmanager_delete_secret)
+        aws secretsmanager delete-secret --secret-id "${physical_id}" --force-delete-without-recovery >/dev/null 2>&1 || true ;;
+      entra_delete_application|route53_disassociate_vpc|retain|retain_unless_explicit) continue ;;
+      *) warn "Unknown cleanup action '${cleanup_action}' for ${physical_id}; retained for safety."; continue ;;
+    esac
+    deployment_state_mark_resource "${STATE_FILE}" "${resource_type}" "${physical_id}" deleted || true
+  done < <(printf '%s' "${STATE_JSON}" | jq -r '.resources[]? | select(.origin=="created_outside_gateway_stack") | [.resource_type,.physical_id,.cleanup_action] | @tsv')
 fi
 
-if [[ "${DELETE_ENTRA}" == "true" ]]; then
-  command -v az >/dev/null 2>&1 || die "Azure CLI is required to delete the journaled Entra app."
-  [[ -n "${ENTRA_TENANT_ID}" ]] || die "The Entra tenant ID is missing from both .env and the journal."
+ENTRA_MANAGED="$(state_value '.entra.managed_by_deployer')"
+ENTRA_CLIENT_ID="$(state_value '.entra.client_id')"
+ENTRA_TENANT_ID="${ENTRA_TENANT_ID:-$(state_value '.entra.tenant_id')}"
+ENTRA_ASSIGNMENT_COUNT="$(printf '%s' "${STATE_JSON}" | jq \
+  '[.resources[]? | select(.origin=="created_outside_gateway_stack" and .resource_type=="Microsoft.Graph/appRoleAssignment")] | length')"
+if [[ "${ALL_CREATED}" == 'true' && ( "${ENTRA_MANAGED}" == 'true' || "${ENTRA_ASSIGNMENT_COUNT}" -gt 0 ) ]]; then
+  command -v az >/dev/null 2>&1 || die 'Azure CLI is required to remove deployer-owned Entra resources.'
   AZ_TENANT="$(az account show --query tenantId --output tsv 2>/dev/null || true)"
   if [[ "${AZ_TENANT}" != "${ENTRA_TENANT_ID}" ]]; then
-    info "Starting Microsoft Entra device-code login for tenant ${ENTRA_TENANT_ID}."
     az login --tenant "${ENTRA_TENANT_ID}" --allow-no-subscriptions --use-device-code >/dev/null
   fi
-  if az ad app show --id "${OIDC_CLIENT_ID}" >/dev/null 2>&1; then
-    az ad app delete --id "${OIDC_CLIENT_ID}"
-    info "Deleted deployer-managed Entra application ${OIDC_CLIENT_ID}."
-  else
-    info "Journaled Entra application ${OIDC_CLIENT_ID} is already absent."
+  while IFS=$'\t' read -r assignment_id cleanup_action; do
+    [[ "${cleanup_action}" == entra_delete_app_role_assignment:* ]] || continue
+    service_principal_id="${cleanup_action#*:}"
+    az rest --method DELETE \
+      --uri "https://graph.microsoft.com/v1.0/servicePrincipals/${service_principal_id}/appRoleAssignedTo/${assignment_id}" \
+      >/dev/null 2>&1 || true
+    deployment_state_mark_resource "${STATE_FILE}" Microsoft.Graph/appRoleAssignment \
+      "${assignment_id}" deleted || true
+  done < <(printf '%s' "${STATE_JSON}" | jq -r \
+    '.resources[]? | select(.origin=="created_outside_gateway_stack" and .resource_type=="Microsoft.Graph/appRoleAssignment") | [.physical_id,.cleanup_action] | @tsv')
+fi
+if [[ "${ALL_CREATED}" == 'true' && "${ENTRA_MANAGED}" == 'true' && -n "${ENTRA_CLIENT_ID}" ]]; then
+  if az ad app show --id "${ENTRA_CLIENT_ID}" >/dev/null 2>&1; then
+    az ad app delete --id "${ENTRA_CLIENT_ID}"
   fi
-elif [[ "${ALL_CREATED}" == "true" && -n "${OIDC_CLIENT_ID}" ]]; then
-  warn "The Entra app was not marked deployer-managed, so cleanup retained it."
+  deployment_state_mark_resource "${STATE_FILE}" Microsoft.Graph/application "${ENTRA_CLIENT_ID}" deleted || true
+elif [[ "${ALL_CREATED}" == 'true' && -n "${ENTRA_CLIENT_ID}" ]]; then
+  info "Retained imported Entra application ${ENTRA_CLIENT_ID}."
 fi
 
-if [[ "${INCLUDE_CDK_BOOTSTRAP}" == "true" ]]; then
-  [[ "${BOOTSTRAP_MANAGED}" == "true" ]] \
-    || die "The journal does not prove this deployer created CDKToolkit; refusing to delete a potentially shared stack."
-  info "Deleting deployer-created CDKToolkit. This option is intentionally separate because CDK bootstrap may be shared."
+if [[ "${INCLUDE_CDK_BOOTSTRAP}" == 'true' ]]; then
+  [[ "$(state_value '.cdk_bootstrap.created_by_deployer')" == 'true' ]] \
+    || die 'The journal does not prove ownership of CDKToolkit; refusing deletion.'
   if aws cloudformation describe-stacks --stack-name CDKToolkit >/dev/null 2>&1; then
     aws cloudformation delete-stack --stack-name CDKToolkit
     aws cloudformation wait stack-delete-complete --stack-name CDKToolkit \
-      || die "CDKToolkit deletion failed, commonly because its shared asset bucket/repository is not empty."
+      || die 'CDKToolkit deletion failed; it may still contain shared assets.'
   fi
 fi
 
-deployment_state_record_cleanup "${STATE_FILE}" succeeded "Deployer-owned cloud resources removed" || true
+deployment_state_record_cleanup "${STATE_FILE}" succeeded 'Only journaled deployer-owned resources were removed' || true
 
-if [[ "${PURGE_LOCAL}" == "true" ]]; then
+if [[ "${ALL_CREATED}" == 'true' && -n "${DEPLOYMENT_ID}" ]]; then
+  for _attempt in 1 2 3 4 5 6; do
+    if ! REMAINING_TAGGED_ARNS="$(aws resourcegroupstaggingapi get-resources \
+      --tag-filters "Key=ClaudeGatewayDeploymentId,Values=${DEPLOYMENT_ID}" \
+      --query 'ResourceTagMappingList[].ResourceARN' --output text 2>/dev/null)"; then
+      die 'Tagged-resource reconciliation could not run; state was retained for a safe retry.'
+    fi
+    [[ -z "${REMAINING_TAGGED_ARNS}" || "${REMAINING_TAGGED_ARNS}" == None ]] && break
+    sleep 5
+  done
+  if [[ -n "${REMAINING_TAGGED_ARNS:-}" && "${REMAINING_TAGGED_ARNS}" != None ]]; then
+    deployment_state_record_cleanup "${STATE_FILE}" failed \
+      "Tagged-resource reconciliation found survivors: ${REMAINING_TAGGED_ARNS}" || true
+    die "Tagged-resource reconciliation found deployer-owned survivors: ${REMAINING_TAGGED_ARNS}"
+  fi
+  while IFS= read -r reconciled_arn; do
+    deployment_state_mark_resource "${STATE_FILE}" AWS::TaggedResource "${reconciled_arn}" deleted || true
+  done < <(printf '%s' "${STATE_JSON}" | jq -r \
+    '.resources[]? | select(.resource_type=="AWS::TaggedResource" and .origin=="created_by_deployment") | .physical_id')
+fi
+
+if [[ "${PURGE_LOCAL}" == 'true' ]]; then
   ARCHIVE_DIR="${ROOT_DIR}/.cleanup-archive/$(date -u '+%Y%m%dT%H%M%SZ')"
   mkdir -p "${ARCHIVE_DIR}"
-  for image_path in "$(state_value '.artifacts.gateway_image')" "$(state_value '.artifacts.admin_image')"; do
-    [[ -n "${image_path}" ]] || continue
-    if command -v docker >/dev/null 2>&1; then docker image rm "${image_path}" >/dev/null 2>&1 || true; fi
-  done
   for generated_file in "${ROOT_DIR}/cdk/gateway.yaml" "${ROOT_DIR}/cdk/claude"; do
     [[ -f "${generated_file}" ]] && mv "${generated_file}" "${ARCHIVE_DIR}/"
-  done
-  for generated_dir in "${ROOT_DIR}/cdk/cdk.out" "${ROOT_DIR}/cdk/node_modules"; do
-    [[ -d "${generated_dir}" && "${generated_dir}" == "${ROOT_DIR}/cdk/"* ]] && rm -rf "${generated_dir}"
   done
   [[ -f "${SUMMARY_FILE}" ]] && mv "${SUMMARY_FILE}" "${ARCHIVE_DIR}/"
   [[ -f "${CONFIG_FILE}" ]] && mv "${CONFIG_FILE}" "${ARCHIVE_DIR}/"
   [[ -f "${STATE_FILE}" ]] && mv "${STATE_FILE}" "${ARCHIVE_DIR}/"
-  info "Archived the cleanup journal and recoverable generated files in ${ARCHIVE_DIR}."
+  VPN_DIR="${ROOT_DIR}/.vpn/${DEPLOYMENT_ID}"
+  if [[ -n "${DEPLOYMENT_ID}" && -d "${VPN_DIR}" && "${VPN_DIR}" == "${ROOT_DIR}/.vpn/"* ]]; then
+    rm -rf "${VPN_DIR}"
+  fi
+  info "Archived recoverable state in ${ARCHIVE_DIR}; sensitive local VPN/private TLS keys were destroyed, not archived."
 fi
 
-printf '\nCleanup complete. Imported VPN/network, DNS zone, certificate, AWS profile and workstation tools were retained.\n'
+printf '\nCleanup complete. Imported corporate infrastructure was retained.\n'

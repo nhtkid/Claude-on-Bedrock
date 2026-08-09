@@ -8,6 +8,7 @@
 .deployment-state.json
 deployment-summary.json
 .cleanup-archive/
+.vpn/
 .venv/
 **/.pytest_cache/
 **/__pycache__/

@@ -42,6 +42,20 @@ export interface GatewayStackProps extends cdk.StackProps {
   readonly models?: GatewayModel[];
   readonly enabledModelIds?: string[];
   readonly imageReady: boolean;
+  readonly vpc?: ec2.IVpc;
+  readonly appSubnets?: ec2.ISubnet[];
+  readonly dbSubnets?: ec2.ISubnet[];
+  readonly taskSubnets?: ec2.ISubnet[];
+  readonly certificate?: acm.ICertificate;
+  readonly privateZone?: route53.IHostedZone;
+  readonly ingressSecurityGroup?: ec2.ISecurityGroup;
+  readonly gatewayAdditionalSecurityGroups?: ec2.ISecurityGroup[];
+  readonly adminAdditionalSecurityGroups?: ec2.ISecurityGroup[];
+  readonly gatewayTaskCount?: number;
+  readonly adminTaskCount?: number;
+  readonly rdsMultiAz?: boolean;
+  readonly retainData?: boolean;
+  readonly deploymentId?: string;
 }
 
 const DB_NAME = 'claude_gateway';
@@ -73,6 +87,10 @@ export class GatewayStack extends cdk.Stack {
     const models = props.models ?? DEFAULT_MODELS;
     const enabledModelIds = props.enabledModelIds ?? models.map((model) => model.gatewayId);
     validateModels(models, enabledModelIds);
+    if (props.deploymentId) {
+      cdk.Tags.of(this).add('ClaudeGatewayDeploymentId', props.deploymentId);
+      cdk.Tags.of(this).add('ClaudeGatewayOrigin', 'created_by_deployment');
+    }
 
     // Image repositories exist in pass 1 so both immutable images can be built
     // before either ECS service is created.
@@ -102,36 +120,27 @@ export class GatewayStack extends cdk.Stack {
 
     const publicUrl = req(props.publicUrl, 'publicUrl');
     const adminPublicUrl = req(props.adminPublicUrl, 'adminPublicUrl');
-    const certArn = req(props.certArn, 'certArn');
-    const zoneName = req(props.zoneName, 'zoneName');
-    const zoneId = req(props.zoneId, 'zoneId');
-    const vpcId = req(props.vpcId, 'vpcId');
-    const vpcCidr = req(props.vpcCidr, 'vpcCidr');
-    const availabilityZones = reqList(props.availabilityZones, 'availabilityZones', 2);
-    const appSubnetIds = reqList(props.appSubnetIds, 'appSubnetIds', 2);
-    const dbSubnetIds = reqList(props.dbSubnetIds, 'dbSubnetIds', 2);
-    if (!props.ingressSecurityGroupId && !props.ingressCidr) {
+    if (!props.ingressSecurityGroup && !props.ingressSecurityGroupId && !props.ingressCidr) {
       throw new Error('Set ingressSecurityGroupId (preferred for AWS Client VPN) or ingressCidr.');
     }
 
     const gatewayHost = hostname(publicUrl, 'publicUrl');
     const adminHost = hostname(adminPublicUrl, 'adminPublicUrl');
-    const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', {
-      vpcId,
-      vpcCidrBlock: vpcCidr,
-      availabilityZones,
+    const vpc = props.vpc ?? importedVpc(this, props);
+    const appSubnets = props.appSubnets
+      ?? importedSubnets(this, 'AppSubnet', props.appSubnetIds, props.availabilityZones);
+    const dbSubnets = props.dbSubnets
+      ?? importedSubnets(this, 'DbSubnet', props.dbSubnetIds, props.availabilityZones);
+    const taskSubnets = props.taskSubnets ?? appSubnets;
+    const privateZone = props.privateZone ?? route53.HostedZone.fromHostedZoneAttributes(this, 'Zone', {
+      hostedZoneId: req(props.zoneId, 'zoneId'),
+      zoneName: req(props.zoneName, 'zoneName'),
     });
-    const appSubnets = appSubnetIds.map((subnetId, index) =>
-      ec2.Subnet.fromSubnetId(this, `AppSubnet${index + 1}`, subnetId),
+    const certificate = props.certificate ?? acm.Certificate.fromCertificateArn(
+      this,
+      'Certificate',
+      req(props.certArn, 'certArn'),
     );
-    const dbSubnets = dbSubnetIds.map((subnetId, index) =>
-      ec2.Subnet.fromSubnetId(this, `DbSubnet${index + 1}`, subnetId),
-    );
-    const privateZone = route53.HostedZone.fromHostedZoneAttributes(this, 'Zone', {
-      hostedZoneId: zoneId,
-      zoneName,
-    });
-    const certificate = acm.Certificate.fromCertificateArn(this, 'Certificate', certArn);
 
     const gatewayTaskSg = new ec2.SecurityGroup(this, 'GatewayTaskSg', {
       vpc,
@@ -171,14 +180,14 @@ export class GatewayStack extends cdk.Stack {
       if (props.appSubnetRouteTableIds?.length) {
         new ec2.CfnVPCEndpoint(this, 'S3Endpoint', {
           serviceName: `com.amazonaws.${this.region}.s3`,
-          vpcId,
+          vpcId: vpc.vpcId,
           vpcEndpointType: 'Gateway',
           routeTableIds: props.appSubnetRouteTableIds,
         });
       }
     }
 
-    const retainData = this.node.tryGetContext('retainData') === 'true';
+    const retainData = props.retainData ?? this.node.tryGetContext('retainData') === 'true';
     const database = new rds.DatabaseInstance(this, 'Database', {
       engine: rds.DatabaseInstanceEngine.postgres({ version: rds.PostgresEngineVersion.VER_16 }),
       vpc,
@@ -192,11 +201,12 @@ export class GatewayStack extends cdk.Stack {
       allocatedStorage: 20,
       storageType: rds.StorageType.GP3,
       storageEncrypted: true,
-      multiAz: false,
       publiclyAccessible: false,
       backupRetention: cdk.Duration.days(retainData ? 7 : 1),
       deletionProtection: retainData,
       removalPolicy: retainData ? cdk.RemovalPolicy.SNAPSHOT : cdk.RemovalPolicy.DESTROY,
+      multiAz: props.rdsMultiAz ?? false,
+      availabilityZone: props.rdsMultiAz ? undefined : taskSubnets[0].availabilityZone,
     });
     database.connections.allowFrom(gatewayTaskSg, ec2.Port.tcp(5432), 'gateway to PostgreSQL');
 
@@ -314,7 +324,7 @@ export class GatewayStack extends cdk.Stack {
     ].join('\n');
     gatewayTaskDefinition.addContainer('otel-collector', {
       image: ecs.ContainerImage.fromRegistry(
-        'public.ecr.aws/aws-observability/aws-otel-collector:latest',
+        'public.ecr.aws/aws-observability/aws-otel-collector:v0.48.0',
       ),
       essential: false,
       environment: { AOT_CONFIG_CONTENT: adotConfig },
@@ -334,13 +344,13 @@ export class GatewayStack extends cdk.Stack {
       cluster,
       serviceName: gatewayName,
       taskDefinition: gatewayTaskDefinition,
-      desiredCount: 2,
+      desiredCount: props.gatewayTaskCount ?? 2,
       minHealthyPercent: 100,
       circuitBreaker: { rollback: true },
       loadBalancer,
       openListener: false,
       publicLoadBalancer: false,
-      taskSubnets: { subnets: appSubnets },
+      taskSubnets: { subnets: taskSubnets },
       securityGroups: [gatewayTaskSg],
       protocol: elbv2.ApplicationProtocol.HTTPS,
       certificate,
@@ -349,16 +359,29 @@ export class GatewayStack extends cdk.Stack {
       domainZone: privateZone,
       healthCheckGracePeriod: cdk.Duration.seconds(120),
     });
+    addTaskSecurityGroups(
+      gatewayService.service,
+      gatewayTaskSg,
+      props.gatewayAdditionalSecurityGroups ?? [],
+    );
     gatewayService.targetGroup.configureHealthCheck({ path: '/healthz', healthyHttpCodes: '200' });
 
-    if (props.ingressSecurityGroupId) {
-      const ingressSg = ec2.SecurityGroup.fromSecurityGroupId(
+    const ingressSg = props.ingressSecurityGroup ?? (props.ingressSecurityGroupId
+      ? ec2.SecurityGroup.fromSecurityGroupId(
         this,
         'IngressSecurityGroup',
         props.ingressSecurityGroupId,
         { mutable: false },
-      );
-      loadBalancer.connections.allowFrom(ingressSg, ec2.Port.tcp(443), 'private clients to ALB');
+      ) : undefined);
+    if (ingressSg) {
+      new ec2.CfnSecurityGroupIngress(this, 'PrivateAccessToAlbIngress', {
+        groupId: loadBalancer.connections.securityGroups[0].securityGroupId,
+        sourceSecurityGroupId: ingressSg.securityGroupId,
+        ipProtocol: 'tcp',
+        fromPort: 443,
+        toPort: 443,
+        description: 'private clients to ALB',
+      });
     }
     if (props.ingressCidr) {
       loadBalancer.connections.allowFrom(
@@ -411,12 +434,13 @@ export class GatewayStack extends cdk.Stack {
       cluster,
       serviceName: `${gatewayName}-admin`,
       taskDefinition: adminTaskDefinition,
-      desiredCount: 1,
+      desiredCount: props.adminTaskCount ?? 1,
       minHealthyPercent: 100,
       circuitBreaker: { rollback: true },
-      vpcSubnets: { subnets: appSubnets },
+      vpcSubnets: { subnets: taskSubnets },
       securityGroups: [adminTaskSg],
     });
+    addTaskSecurityGroups(adminService, adminTaskSg, props.adminAdditionalSecurityGroups ?? []);
     const adminTargetGroup = new elbv2.ApplicationTargetGroup(this, 'AdminTargetGroup', {
       vpc,
       protocol: elbv2.ApplicationProtocol.HTTP,
@@ -544,4 +568,40 @@ function reqList(value: string[] | undefined, name: string, minimum: number): st
     throw new Error(`Deployment input ${name} requires at least ${minimum} values.`);
   }
   return value;
+}
+
+function importedVpc(scope: Construct, props: GatewayStackProps): ec2.IVpc {
+  return ec2.Vpc.fromVpcAttributes(scope, 'Vpc', {
+    vpcId: req(props.vpcId, 'vpcId'),
+    vpcCidrBlock: req(props.vpcCidr, 'vpcCidr'),
+    availabilityZones: reqList(props.availabilityZones, 'availabilityZones', 2),
+  });
+}
+
+function importedSubnets(
+  scope: Construct,
+  idPrefix: string,
+  subnetIds: string[] | undefined,
+  availabilityZones: string[] | undefined,
+): ec2.ISubnet[] {
+  const ids = reqList(subnetIds, `${idPrefix[0].toLowerCase()}${idPrefix.slice(1)}Ids`, 2);
+  const zones = reqList(availabilityZones, 'availabilityZones', 2);
+  return ids.map((subnetId, index) => ec2.Subnet.fromSubnetAttributes(
+    scope,
+    `${idPrefix}${index + 1}`,
+    { subnetId, availabilityZone: zones[index] },
+  ));
+}
+
+function addTaskSecurityGroups(
+  service: ecs.FargateService,
+  primary: ec2.ISecurityGroup,
+  additional: ec2.ISecurityGroup[],
+): void {
+  if (!additional.length) return;
+  const cfnService = service.node.defaultChild as ecs.CfnService;
+  cfnService.addPropertyOverride(
+    'NetworkConfiguration.AwsvpcConfiguration.SecurityGroups',
+    [primary.securityGroupId, ...additional.map((securityGroup) => securityGroup.securityGroupId)],
+  );
 }
