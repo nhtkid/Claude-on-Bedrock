@@ -9,7 +9,8 @@ Claude Apps Gateway rejects a public gateway address during login. Both reposito
 - Direct Connect or an equivalent routed corporate network.
 - A managed desktop located inside the VPC.
 
-The deployment imports this path; it does not create it.
+Express creates the AWS Client VPN path automatically. Advanced can create it or
+import one of the other complete private-access families above.
 
 ## AWS Client VPN source addresses
 
@@ -21,7 +22,9 @@ Preferred rule:
 ALB security group: inbound TCP/443 from the dedicated Client VPN security group
 ```
 
-The deployer accepts that security-group ID as `CLIENT_VPN_SECURITY_GROUP_ID`. Use `INGRESS_CIDR` only for a path whose arrival CIDR is known and stable.
+Created mode wires this rule automatically. Imported mode accepts that
+security-group ID as `CLIENT_VPN_SECURITY_GROUP_ID`. Use `INGRESS_CIDR` only for
+a path whose arrival CIDR is known and stable.
 
 ## Private DNS
 
@@ -29,7 +32,7 @@ Recommended arrangement:
 
 1. Associate the private hosted zone with the gateway VPC.
 2. Create aliases for the gateway and admin hostnames to the internal ALB.
-3. Configure AWS Client VPN to use a reachable VPC DNS resolver—for example, the primary VPC CIDR plus two.
+3. Use the VPC DNS resolver through the associated Client VPN network path.
 4. Ensure split-tunnel routes and authorization rules include the resolver and ALB destination.
 
 For corporate DNS, use Route 53 Resolver inbound endpoints and conditional forwarding rather than forwarding queries directly to an arbitrary VPC `+2` address from another network.

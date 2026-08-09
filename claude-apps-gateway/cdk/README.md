@@ -1,67 +1,34 @@
 # CDK implementation
 
-The CDK stack deploys the gateway and admin console into an existing VPC. Use the repository-level [`deploy.sh`](../deploy.sh) for normal deployments; it gathers these values, builds both images and handles Entra configuration.
+Use repository-level [`deploy.sh`](../deploy.sh). It resolves typed context, owns the two-pass image bootstrap, and coordinates three stacks:
 
-## Two-pass lifecycle
+| Stack | Responsibility |
+|---|---|
+| `ClaudeGatewayNetworkStack` | Independently created/imported VPC, complete subnet tiers, routes, and managed egress |
+| `ClaudeGatewayAccessStack` | Task/access SGs, VPC endpoints, Client VPN, private DNS, gateway TLS |
+| `ClaudeGatewayStack` | Retained runtime name: ECR, ALB, ECS, RDS, IAM, secrets, records, telemetry |
 
-On a brand-new stack, pass 1 creates two ECR repositories:
+`lib/deployment-config.ts` validates Express/Advanced invariants before synthesis. Express enforces two AZs, created VPC/subnets/egress/VPN/endpoints, single NAT/association/endpoint placement, one gateway/admin task, and Single-AZ RDS. Advanced validates complete selected-AZ imports and allows whole-family combinations such as imported VPC + created subnets + imported egress.
+
+Created VPCs use public, `PRIVATE_WITH_EGRESS` application, and `PRIVATE_ISOLATED` database subnet groups. ALB and RDS subnet groups span the selected AZs. Express tasks and the Single-AZ database use the first AZ where AWS permits.
+
+The runtime bootstrap pass is deliberately exclusive:
 
 ```bash
-npx cdk deploy -c imageReady=false -c region=ap-southeast-2
+npx cdk deploy --exclusively ClaudeGatewayStack -c imageReady=false <resolved context>
 ```
 
-Never run pass 1 against a full live stack: its bootstrap template intentionally
-contains only ECR and would remove the other resources. `deploy.sh` detects stack
-state and runs it only when needed.
+It creates only immutable ECR repositories for the first image build. Normal users should not run it manually.
 
-After both images exist, pass 2 creates the complete stack. Required context:
+Security controls include an internal IPv4 ALB, separate task/execution roles, AU inference-profile IAM restrictions, task-SG endpoint access, gateway-only PostgreSQL access, isolated encrypted RDS, Secrets Manager, explicit `linux/amd64` builds, and a pinned ADOT collector.
 
-| Context | Purpose |
-|---|---|
-| `publicUrl` | Private HTTPS origin for Claude Apps Gateway |
-| `adminPublicUrl` | Private HTTPS origin for the admin console |
-| `certArn` | ACM certificate covering both hostnames |
-| `zoneId`, `zoneName` | Existing Route 53 private hosted zone |
-| `vpcId`, `vpcCidr` | Existing VPC |
-| `availabilityZones` | At least two comma-separated AZs |
-| `appSubnetIds` | Two private subnets with Entra/NAT egress |
-| `dbSubnetIds` | Two isolated database subnets |
-| `ingressSecurityGroupId` | Preferred: dedicated AWS Client VPN security group |
-| `ingressCidr` | Alternative private-network ingress boundary |
-| `imageTag`, `adminImageTag` | Existing immutable ECR image tags |
-
-Optional context:
-
-| Context | Default | Purpose |
-|---|---|---|
-| `region`, `bedrockRegion` | `ap-southeast-2` | Stack and Bedrock source region |
-| `gatewayName` | `claude-gateway` | Resource prefix |
-| `appSubnetRouteTableIds` | none | Adds an S3 gateway endpoint to these route tables |
-| `createVpcEndpoints` | `true` | Creates seven interface endpoints and an optional S3 endpoint |
-| `enabledModelIds` | all curated models | Declarative model baseline |
-| `adminRole` | `ClaudeGateway.Admin` | Entra app role authorized for admin APIs |
-| `retainData` | `false` | Enables RDS deletion protection, longer backups and snapshots |
-
-At least one of `ingressSecurityGroupId` and `ingressCidr` is required. Supplying the Client VPN security group is safer than allowing the whole VPC CIDR.
-
-## Architecture choices
-
-- Conventional ECS Fargate—not ECS Express Mode.
-- One internal IPv4 ALB with hostname-based routing.
-- Gateway desired count two; admin desired count one.
-- RDS PostgreSQL in explicitly supplied isolated subnets.
-- AU-only model catalog with `auto_include_builtin_models: false`.
-- Bedrock foundation-model permission conditioned on the AU inference-profile ARN.
-- Runtime model-list renderer compiled as a static binary; the gateway runtime remains distroless.
-- The admin console registers a new revision of one known ECS task family for model updates.
-
-## Static tests
+`aws-cdk-lib` 2.263.0 currently bundles vulnerable `brace-expansion` 5.0.8. A dedicated npm alias supplies 5.0.9, and the postinstall workspace helper replaces only CDK's same-major bundled copy; Jest's older dependency tree is left untouched. Remove the workaround only after a future CDK release makes `npm audit --omit=dev` clean without it.
 
 ```bash
 npm ci
 npm run build
 npm test -- --runInBand
-go test configure-and-run.go configure-and-run_test.go
+go test ./...
 ```
 
-The tests synthesize CloudFormation locally and assert the private ALB, supplied subnet placement, AU IAM boundary, Client VPN security-group ingress and constrained admin update path.
+Jest synthesizes Express create-all, resilient Advanced, fully imported, and mixed whole-family scenarios without AWS writes.

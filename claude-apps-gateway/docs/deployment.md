@@ -1,81 +1,89 @@
-# Deployment guide
+# Guided deployment
 
-Use the repository-level interactive deployer:
+## Start or validate
 
 ```bash
 ./deploy.sh
+./deploy.sh --plan-only  # authenticate, resolve/validate answers, stop before writes
 ```
 
-The wizard creates `.env` automatically, describes each value, shows examples,
-lists discoverable AWS choices, detects unambiguous Tier-tagged network defaults,
-and saves non-secret answers for a safe rerun. AWS CLI paging is disabled inside
-the wizard so discovery tables return directly to the next prompt. A failed
-preflight or deployment can be corrected and rerun with the same `.env`.
+The wizard creates `.env` when absent and stores only non-secret resumable answers. Secrets, tokens, certificate private keys, and VPN private keys are never written there.
 
-## Workstation precheck
+## Workstation preflight
 
-`deploy.sh` starts by checking AWS CLI, Azure CLI, Docker, Node.js 20+, `jq`,
-`curl`, GnuPG, OpenSSL, `npm`, `npx`, and `uuidgen`. No AWS or Entra changes are
-made during this check.
-
-On macOS with Homebrew, the checker shows its package plan and asks before
-installing supported missing tools. It never installs Homebrew itself. If Docker
-Desktop is installed but stopped, it offers to open the application and asks the
-operator to rerun after Docker reports ready. Other operating systems receive a
-missing-tool report for their package manager.
-
-Run only the read-only check with:
+The deployer groups checks for AWS CLI, Azure CLI, Docker, Node.js 20+, npm/npx, `jq`, `curl`, GnuPG, OpenSSL, and `uuidgen`. On macOS/Homebrew it offers supported installation guidance; other systems receive a grouped manual list.
 
 ```bash
 ./scripts/check-prerequisites.sh --check-only
 ```
 
-## Required authority
+AWS profiles are discovered. IAM Identity Center profiles use `aws sso login`. AWS CLI `login_session` profiles use a fresh `aws login --remote` flow when expired. `AWS_PAGER=""` prevents discovery output entering a pager. AWS root is permitted with a prominent warning.
 
-The deployment operator needs:
+The AWS operator needs CloudFormation/CDK, EC2/VPC/Client VPN, Route 53, ACM, ECS/ECR/ELB, RDS, IAM, Secrets Manager, CloudWatch, and Bedrock read/deploy authority appropriate to the selected families. The Entra operator needs authority to manage the dedicated app registration, service principal, credentials, app roles, and assignments.
 
-- An AWS session allowed to deploy the CDK bootstrap and stack resources: CloudFormation, ECS, ECR, ELBv2, RDS, IAM role/policy creation, Secrets Manager, Route 53, CloudWatch Logs and the requested VPC endpoints.
-- A Microsoft Entra role allowed to create/update application registrations, service principals, credentials, app roles and group assignments.
+## Express
 
-The default OIDC client-secret lifetime is 180 days. Change
-`ENTRA_SECRET_VALIDITY_DAYS` only to match an approved credential-rotation policy.
+Express asks only for:
 
-These are deployment permissions only. End users receive no AWS identity or credentials.
-The wizard asks for an existing AWS CLI **profile name** (for example `default`
-or `company-admin`), not an AWS username or a new name. If none exists, it stops
-with guidance to run `aws configure sso`. AWS root-user sessions are allowed with
-a prominent warning for test environments; use a named role/profile for reusable
-or corporate deployments.
+1. AWS profile.
+2. Entra tenant and allowed domain.
+3. DNS/TLS strategy and domain inputs required by that strategy.
+4. Final confirmation.
 
-For IAM Identity Center profiles, an expired session launches `aws sso login`.
-For AWS CLI `login_session` profiles (AWS CLI 2.32+), the wizard clears the stale
-cache and launches `aws login --remote`; open its one-time URL, sign in, and paste
-the returned authorization code into the same terminal. The remote flow avoids
-stale default-browser cookies and local callback/firewall failures.
+It automatically selects two AZs, a complete six-subnet VPC, one NAT, generated mutual-TLS Client VPN with one association, one-AZ endpoint placement, one gateway task, one admin task, and Single-AZ RDS. The ALB and RDS subnet group still span both AZs.
 
-## Deployment phases
+## Advanced
 
-1. Collect non-secret configuration.
-2. Authenticate AWS and warn when the selected profile is the AWS root user.
-3. Detect and validate VPC/subnet ownership, managed Entra egress, hosted-zone association, ACM certificate and Bedrock profiles. Discoverable gaps are grouped before any deployment write.
-4. Authenticate Entra, then confirm the target account, tenant and URLs before any write.
-5. Create or reuse the Entra OIDC application.
-6. On the first run only, CDK pass 1 creates the two ECR repositories.
-7. Verify the signed Claude Code release manifest and binary checksum.
-8. Stamp non-secret gateway configuration and build both images.
-9. CDK pass 2 creates or updates the complete stack without removing a live environment first.
-10. Create/rotate the Entra client secret only when required, write it directly to Secrets Manager and restart the gateway.
+Advanced selects 2 through the number of available AZs and configures:
 
-The OIDC secret workflow is resumable. `.env` records only whether a secret was successfully configured; it never records the secret value.
+- VPC create/import.
+- Complete three-tier subnet create/import. When creating inside an imported VPC, the wizard selects free non-overlapping `/24` CIDRs.
+- Managed egress create/import; single or per-AZ NAT/targets. Routes added to imported route tables remain stack-owned child resources.
+- Complete Client VPN/private-access create/import; single or per-AZ associations when created.
+- Complete AWS endpoint create/import; single or per-AZ interface placement.
+- Private hosted-zone create/import.
+- Public DNS-validated, existing issued, or private experimental gateway TLS.
+- Gateway/admin task counts and Single-AZ/Multi-AZ RDS.
 
-Every run updates `.deployment-state.json` after each material creation step. On
-exit it produces `deployment-summary.json`, even after failure. The non-secret
-summary includes the CloudFormation resource inventory, outputs/status, Entra
-identifiers, endpoints, imported prerequisite IDs, images, and cleanup command.
+Whole families can be mixed: imported VPC + created subnet tiers + imported egress is supported. Within a family, the selected-AZ set has one owner. For example, two imported application subnets cannot be combined with a third created subnet. Compatible `Tier=public`, `Tier=application`, and `Tier=database` tags are offered as defaults.
 
-## First deployment verification
+## Confirmation and writes
 
-While connected to the private network:
+Before the first AWS or Graph resource write, the deployer displays AWS account/caller, Region, Entra tenant, family ownership, AZ/subnet counts, NAT/VPN/endpoint placement, TLS strategy, task/RDS redundancy, URLs, cost warning, and cleanup command.
+
+After confirmation it:
+
+1. Atomically journals external certificate creation/import.
+2. Bootstraps CDK when required and deploys `ClaudeGatewayNetworkStack`.
+3. Adds an individually owned association if a new VPC uses an imported private zone.
+4. Creates immutable ECR repositories in the retained `ClaudeGatewayStack` bootstrap pass.
+5. Creates the Entra OIDC application or verifies a compatible imported app. Missing group assignments are created as individually tracked child resources.
+6. Verifies the signed Claude release manifest and SHA-256, then builds explicit `linux/amd64` images.
+7. Deploys `ClaudeGatewayAccessStack` and the full `ClaudeGatewayStack`.
+8. Writes the Entra secret directly to Secrets Manager, exports the VPN profile, and restarts the gateway baseline task definition.
+
+Each material resource is journaled immediately. A failure writes `deployment-summary.json` with the failing phase, known physical IDs, ownership origins, statuses, cleanup actions, and exact cleanup command.
+
+## Identity
+
+The deployer creates a single-tenant Entra app with assignment required and roles:
+
+- `ClaudeGateway.User`
+- `ClaudeGateway.Admin`
+
+Optional group object IDs are assigned to those roles. Existing compatible apps must already have the exact redirect URI, both roles, and assignment-required enabled. The deployer does not rewrite imported app settings. Imported apps are retained, newly created assignments are removable children, and the existing client secret is entered without saving it locally.
+
+End users authenticate through Entra only. The gateway task role invokes approved Bedrock AU inference profiles on their behalf.
+
+## Reruns
+
+Rerun `./deploy.sh` with the same `.env`. Immutable image tags include content/configuration hashes. A new OIDC credential is created only when not configured or `ROTATE_OIDC_SECRET=true`. `ENABLED_MODEL_IDS` remains the source-controlled deployment baseline.
+
+Set `RETAIN_DATA=true` only after reviewing the RDS deletion-protection/snapshot consequence in [teardown](teardown.md).
+
+## First verification
+
+Import/connect the generated VPN profile or connect corporate private access, then:
 
 ```bash
 curl -fsS "https://${GATEWAY_HOSTNAME}/.well-known/oauth-authorization-server"
@@ -83,39 +91,4 @@ curl -fsS "https://${ADMIN_HOSTNAME}/healthz"
 claude /login
 ```
 
-Then verify:
-
-- An assigned `ClaudeGateway.User` user can authenticate and invoke each enabled model.
-- An unassigned user is rejected by Entra.
-- A `ClaudeGateway.Admin` user can open the private admin console.
-- A normal user cannot use the admin APIs.
-- Spend limits and audit entries persist in PostgreSQL.
-- A model change creates one new task-definition revision and completes an ECS rolling deployment.
-- CloudWatch receives gateway logs, structured admin model-change events and OTLP metrics.
-
-## Redeployment behavior
-
-Run `./deploy.sh` after source or `.env` changes. Content-derived image tags prevent an unchanged tag from hiding a configuration update.
-
-The declarative `ENABLED_MODEL_IDS` value wins on a full CDK redeploy. This deliberately provides a recovery baseline if the live admin selection becomes invalid.
-
-Set `ROTATE_OIDC_SECRET=true` for an intentional rotation; the deployer resets the flag after a successful Secrets Manager update.
-
-## Teardown
-
-Run `./destroy.sh` to delete only `ClaudeGatewayStack`, or
-`./destroy.sh --all-created` to reconcile a complete/interrupted run and also
-remove its deployer-owned Entra app and generated local artifacts. Imported
-network/DNS/certificate prerequisites remain. See [`teardown.md`](teardown.md).
-
-## Known manual prerequisites
-
-The deployer can detect but cannot universally approve:
-
-- Corporate change-control and admin consent.
-- DNS delegation/certificate ownership in another account.
-- Anthropic first-time-use details and AWS Marketplace prerequisites.
-- SCPs that block a destination Region used by an AU inference profile.
-- VPN/DNS changes owned by another network team.
-
-See [gotchas](gotchas.md) before the first live deployment.
+Verify user/admin role separation, approved-model invocation, spend enforcement, RDS persistence, CloudWatch logs/metrics, and disconnection when private access is removed.
