@@ -321,3 +321,11 @@ aws sso-admin list-account-assignments \
 - Verified without client guardrail headers:
   - Blocked marker returned `amazon-bedrock-guardrailAction: INTERVENED` and the configured blocked message.
   - Harmless prompt returned normally with guardrail action `NONE`.
+
+### 2026-08-09 Claude Apps Gateway self-contained implementation
+
+- Express uses the smallest AWS-valid network skeleton: public, application, and isolated database subnets in each of two Availability Zones. The ALB and RDS DB subnet group need two AZs, while cost-bearing demo components remain single-copy where AWS permits: one NAT Gateway, VPN association, endpoint placement, gateway task, admin task, and Single-AZ RDS instance.
+- Advanced mode chooses two through the number of AZs available in `ap-southeast-2`. VPC, subnet tiers, egress, VPN, endpoints, DNS, and certificate are complete ownership families: import the entire selected-AZ family or create the entire family; never mix imported and deployer-created members inside one family.
+- Infrastructure is separated into network, private-access, and retained runtime stacks. The schema-v2 deployment journal records `created_by_deployment`, `imported_reused`, or `created_outside_gateway_stack` for each resource so dependency-ordered cleanup remains safe after partial failures.
+- Generated Client VPN mutual-TLS certificates remain separate from gateway/admin TLS. The latter supports Route 53-validated public ACM, an imported matching certificate, or a documented private certificate with a SHA-256 fingerprint.
+- Non-cloud validation passed for ShellCheck and all shell tests, TypeScript compilation, 20 Jest/CDK assertions, Express and mixed-family CDK synthesis, `go test ./...`, and five admin-console tests on Python 3.13.

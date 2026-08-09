@@ -19,9 +19,9 @@ Before changing the pin:
 6. Update the pin, tests and this repository's compatibility notes together.
 
 When importing upstream AWS changes, use a normal commit rather than copying over
-the whole directory. Preserve the existing-VPC contract, Entra-only identity model,
-AU model controls, opaque admin sessions and licences. Record the new source commit
-and the files or concepts adopted in `UPSTREAM.md`.
+the whole directory. Preserve both guided deployment contracts, the Entra-only
+identity model, AU model controls, opaque admin sessions and licences. Record the
+new source commit and the files or concepts adopted in `UPSTREAM.md`.
 
 The local static checks are:
 
@@ -30,7 +30,7 @@ cd cdk
 npm ci
 npm run build
 npm test -- --runInBand
-go test configure-and-run.go configure-and-run_test.go
+go test ./...
 cd ..
 bash test/stamp-config.test.sh
 

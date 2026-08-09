@@ -21,18 +21,34 @@ deployment_state_merge() {
   else
     current='{}'
   fi
+  current="$(printf '%s' "${current}" | jq '
+    if (.schema_version // 1) < 2 then
+      .schema_version = 2
+      | .resources = (.resources // [])
+      | .cloudformation = ((.cloudformation // {}) + {
+          stacks: ((.cloudformation.stacks // []) +
+            (if .cloudformation.stack_name then [{name:.cloudformation.stack_name,origin:"created_by_deployment",status:"legacy_or_unknown"}] else [] end)
+            | unique_by(.name))
+        })
+    else . end
+  ')"
   merged="$(jq -n --argjson current "${current}" --argjson patch "${patch_json}" '$current * $patch')"
   deployment_atomic_json "${state_file}" "${merged}"
 }
 
 deployment_state_start() {
-  local state_file="$1" stack_name="$2" config_file="$3" run_id started
+  local state_file="$1" stack_name="$2" config_file="$3" run_id deployment_id started existing_deployment_id
   run_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+  existing_deployment_id=""
+  if [[ -f "${state_file}" ]]; then
+    existing_deployment_id="$(jq -r '.deployment.id // empty' "${state_file}" 2>/dev/null || true)"
+  fi
+  deployment_id="${existing_deployment_id:-$(uuidgen | tr '[:upper:]' '[:lower:]')}"
   started="$(deployment_timestamp)"
   deployment_state_merge "${state_file}" "$(jq -n \
-    --arg run_id "${run_id}" --arg started "${started}" \
+    --arg run_id "${run_id}" --arg deployment_id "${deployment_id}" --arg started "${started}" \
     --arg stack_name "${stack_name}" --arg config_file "${config_file}" \
-    '{schema_version:1,last_run:{id:$run_id,status:"running",phase:"workstation-precheck",started_at:$started,finished_at:null,error:null},cloudformation:{stack_name:$stack_name},local:{config_file:$config_file}}')"
+    '{schema_version:2,deployment:{id:$deployment_id},last_run:{id:$run_id,status:"running",phase:"workstation-precheck",started_at:$started,finished_at:null,error:null},cloudformation:{stack_name:$stack_name},local:{config_file:$config_file}}')"
 }
 
 deployment_state_phase() {
@@ -95,4 +111,52 @@ deployment_state_record_cleanup() {
   deployment_state_merge "${state_file}" "$(jq -n \
     --arg status "${status}" --arg details "${details}" --arg finished "${finished}" \
     '{cleanup:{status:$status,finished_at:$finished,details:$details}}')"
+}
+
+deployment_state_record_stack() {
+  local state_file="$1" stack_name="$2" origin="$3" status="$4" temporary
+  temporary="$(mktemp "${state_file}.stack.XXXXXX")"
+  jq --arg name "${stack_name}" --arg origin "${origin}" --arg status "${status}" '
+    .schema_version = 2
+    | .cloudformation.stacks = (((.cloudformation.stacks // []) | map(select(.name != $name)))
+      + [{name:$name,origin:$origin,status:$status}])
+  ' "${state_file}" > "${temporary}"
+  chmod 600 "${temporary}"
+  mv "${temporary}" "${state_file}"
+}
+
+deployment_state_record_resource() {
+  local state_file="$1" family="$2" resource_type="$3" physical_id="$4" origin="$5"
+  local owner="$6" cleanup_action="$7" status="${8:-recorded}" stack_name="${9:-}" temporary
+  [[ -n "${physical_id}" && "${physical_id}" != "None" ]] || return 0
+  case "${origin}" in
+    created_by_deployment|imported_reused|created_outside_gateway_stack) ;;
+    *) printf 'Invalid resource origin: %s\n' "${origin}" >&2; return 1 ;;
+  esac
+  temporary="$(mktemp "${state_file}.resource.XXXXXX")"
+  jq --arg family "${family}" --arg type "${resource_type}" --arg id "${physical_id}" \
+    --arg origin "${origin}" --arg owner "${owner}" --arg cleanup "${cleanup_action}" \
+    --arg status "${status}" --arg stack "${stack_name}" '
+    .schema_version = 2
+    | .resources = (((.resources // []) | map(select(.physical_id != $id or .resource_type != $type))) + [{
+        family:$family,resource_type:$type,physical_id:$id,origin:$origin,
+        owner:$owner,stack_name:(if $stack == "" then null else $stack end),
+        status:$status,cleanup_action:$cleanup,updated_at:(now | todateiso8601)
+      }])
+  ' "${state_file}" > "${temporary}"
+  chmod 600 "${temporary}"
+  mv "${temporary}" "${state_file}"
+}
+
+deployment_state_mark_resource() {
+  local state_file="$1" resource_type="$2" physical_id="$3" status="$4" temporary
+  temporary="$(mktemp "${state_file}.resource-status.XXXXXX")"
+  jq --arg type "${resource_type}" --arg id "${physical_id}" --arg status "${status}" '
+    .resources = [(.resources // [])[] |
+      if .resource_type == $type and .physical_id == $id
+      then .status = $status | .updated_at = (now | todateiso8601)
+      else . end]
+  ' "${state_file}" > "${temporary}"
+  chmod 600 "${temporary}"
+  mv "${temporary}" "${state_file}"
 }

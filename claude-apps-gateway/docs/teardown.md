@@ -1,69 +1,47 @@
-# Teardown and failed-run cleanup
+# Ownership-safe teardown
 
-The deployment journal records ownership after every material creation step.
-Cleanup therefore works after a successful deployment or an interrupted run.
-
-Preview the complete plan without changing either cloud:
+Preview, then remove every deployer-owned resource:
 
 ```bash
 ./destroy.sh --all-created --dry-run
-```
-
-Remove everything uniquely owned by this deployer:
-
-```bash
 ./destroy.sh --all-created
 ```
 
-This removes `ClaudeGatewayStack`, its dedicated Entra app registration and
-enterprise application, local image references, and generated build artifacts.
-It archives `.env`, the journal, and recoverable generated files under
-`.cleanup-archive/<UTC timestamp>/`. This keeps cleanup reversible while a future
-run starts with a fresh configuration.
+Schema v2 tracks each physical resource as `created_by_deployment`, `imported_reused`, or `created_outside_gateway_stack`, plus its owner, status, and exact cleanup action. Schema-v1 journals migrate without losing existing ownership fields.
 
-For stack-only teardown that keeps the Entra application and local artifacts:
+## Deletion order
 
-```bash
-./destroy.sh
-```
+Full cleanup deletes:
 
-Both commands verify the current AWS account against the journal, warn on an AWS
-root-user session, show their scope, and require the stack name as confirmation.
-`--dry-run` is safe to use first.
+1. `ClaudeGatewayStack` (runtime, ECR, ALB, ECS, RDS, IAM, secrets, records).
+2. `ClaudeGatewayAccessStack` (created VPN, endpoints, private zone/certificate, access SGs/logs).
+3. Individually journaled imported-zone VPC association, if present.
+4. `ClaudeGatewayNetworkStack` (created VPC/subnets/routes/NAT, including owned routes in imported route tables).
+5. Journaled external ACM certificates and VPN-profile secret.
+6. Individually created Entra role assignments, then the Entra app only when it is marked deployer-managed.
+
+The same process works after a pre-stack or partial-stack failure because planned stack ownership and external resources are journaled before/after each material operation. A failed deploy also reconciles AWS resources carrying the deployment-ID tag; cleanup refuses to archive state while any tagged survivor remains.
 
 ## Always retained
 
-These imported/shared prerequisites are not owned by `ClaudeGatewayStack` and
-are never removed by the normal cleanup paths:
+Any `imported_reused` VPC, subnet, route table, NAT/egress, Client VPN, security group, VPC endpoint, hosted zone, certificate, or Entra app remains. Cleanup never infers ownership from an ID in `.env` and never tags imported parents.
 
-- Existing VPC, AWS Client VPN, subnets, route tables, NAT/proxy path, and security groups.
-- Route 53 hosted zone and ACM certificate; only stack-created alias records are removed.
-- AWS CLI profiles, AWS/Entra sessions, workstation tools, and Docker Desktop.
-- `CDKToolkit`, because a bootstrap stack can be shared by other CDK applications.
+New routes, records, VPC associations, or Entra app-role assignments inside imported parents are individually tracked child changes and are removed without deleting the parent.
 
-If the journal proves this deployer created `CDKToolkit`, include it explicitly:
+## Local recovery archive
+
+After successful full cleanup, `.env`, `.deployment-state.json`, `deployment-summary.json`, and recoverable generated files move to `.cleanup-archive/<UTC timestamp>/`.
+
+`.ovpn` profiles, VPN client keys, VPN CA/server keys, and private gateway TLS keys are sensitive. They are destroyed instead of archived.
+
+## Stack-only and CDK bootstrap
+
+`./destroy.sh` removes only the deployer-owned runtime stack. CDKToolkit remains because it may be shared. It can be included only if the journal proves this deployment created it:
 
 ```bash
 ./destroy.sh --all-created --include-cdk-bootstrap
 ```
 
-This is intentionally opt-in. Deletion can fail when its shared asset bucket or
-repository contains objects; inspect ownership before emptying shared assets.
+## Retained data
 
-## Data-retention guard
-
-When `RETAIN_DATA=true`, RDS deletion protection prevents stack deletion. Keep
-the database, or set `RETAIN_DATA=false`, rerun `./deploy.sh` to update the stack,
-and verify an approved backup/export before cleanup. Changing the setting also
-changes the database removal policy from snapshot to destroy; do not do this for
-data you need to retain.
-
-## Verify the boundary
-
-After cleanup, confirm:
-
-- `ClaudeGatewayStack` no longer exists.
-- The dedicated Entra app is absent when `--all-created` was used.
-- Imported VPN/network, hosted zone, certificate, and subnets remain.
-- Required RDS snapshots or exported audit data exist.
-- `.cleanup-archive/` contains the final non-secret journal for inspection.
+`RETAIN_DATA=true` enables RDS deletion protection, longer backup retention, and snapshot removal policy. To delete, apply a reviewed change to `RETAIN_DATA=false` and verify required export/backup first. Cleanup refuses to bypass deletion protection.

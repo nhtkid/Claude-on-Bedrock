@@ -2,12 +2,16 @@
 
 These are the failure modes most likely to appear during the first live deploy.
 
-## Private connectivity is a prerequisite
+## Private connectivity is mandatory
 
 The ALB is internal and IPv4-only. A developer device must have both a private
 route to the VPC and private DNS resolution for the gateway and admin hostnames.
 Public exposure is not a substitute: Claude's gateway login checks the resolved
 address and rejects public destinations.
+
+Express creates the private path. Advanced imported mode validates the supplied
+Client VPN associations and endpoint security-group paths but cannot validate every
+corporate DNS/firewall policy from the workstation.
 
 For AWS Client VPN, allow ALB ingress from the security group attached to the VPN
 target association. Client traffic is source-NATed at the association ENI, so the
@@ -17,7 +21,7 @@ client CIDR is usually not the source the ALB observes.
 
 VPC endpoints keep AWS service traffic private, but OIDC discovery, authorization,
 token exchange and JWKS retrieval go to Microsoft Entra over public HTTPS. The ECS
-application subnets therefore need an existing NAT, firewall or proxy egress path.
+application subnets therefore need a NAT, firewall or proxy egress path.
 The database subnets do not.
 
 ## DNS and certificate names must agree
@@ -29,7 +33,8 @@ device, not only from inside AWS.
 
 ## Entra assignment is intentionally required
 
-The deployer sets `appRoleAssignmentRequired=true`. If no user/admin group IDs are
+Created apps set `appRoleAssignmentRequired=true`; imported apps must already have
+it enabled and are not rewritten. If no user/admin group IDs are
 provided, the application is deployed but nobody can sign in until an Entra admin
 assigns users or groups to `ClaudeGateway.User` or `ClaudeGateway.Admin`.
 
@@ -49,9 +54,8 @@ requirements must be completed out of band by an account administrator for each
 configured model. Do not grant Marketplace subscription permissions to the runtime
 task as a workaround.
 
-The deployer resolves every selected `au.anthropic.*` inference profile before
-creating the full stack. A failed check means the profile name, region, entitlement
-or operator permission needs attention.
+Before live use, resolve every selected `au.anthropic.*` inference profile. A
+failure means the profile name, region, entitlement or operator permission needs attention.
 
 ## AU routing is enforced in three places
 
@@ -72,7 +76,7 @@ This is deliberate: source-controlled configuration wins over console drift.
 
 ## OIDC secret rotation is a two-system operation
 
-The deployer creates a new Entra credential only after the AWS secret exists, writes
+The deployer creates a new Entra credential after confirmation, writes
 the value directly to Secrets Manager, and restarts ECS. The value is never written
 to `.env`. Set `ROTATE_OIDC_SECRET=true` only for deliberate rotation. After a failure
 between the two systems, rerun with rotation enabled rather than guessing the value.
@@ -83,21 +87,14 @@ between the two systems, rerun with rotation enabled rather than guessing the va
 will then stop until the setting is changed through a reviewed deployment. See
 [teardown](teardown.md).
 
-## Image supply chain and mutable dependencies
+## Image supply chain
 
 The Claude Code binary is pinned and verified using Anthropic's signed manifest and
-SHA-256. Container base images and the ADOT sidecar should also be pinned by digest
-before treating this as a production supply-chain baseline. ECR scanning is enabled,
-but findings still need an owner and patch process.
-
-At this revision, `npm audit` reports one high-severity `brace-expansion` advisory
-inside the dependency bundle of the latest `aws-cdk-lib`. It is deploy-time tooling
-and does not enter either runtime image. Track the upstream CDK release and upgrade
-when its bundle includes the patched dependency; do not suppress the finding as if
-it were resolved.
+SHA-256. Builds explicitly target `linux/amd64`, and the ADOT sidecar uses a pinned
+version rather than `latest`. ECR scanning is enabled, but findings and dependency
+updates still need an owner and patch process.
 
 ## Cost is not zero while idle
 
-The internal ALB, RDS, interface endpoints and Fargate tasks incur ongoing cost. The
-default database size and availability settings suit experiments, not a production
-capacity or resilience decision.
+The NAT Gateway, Client VPN/association, internal ALB, RDS, interface endpoints and
+Fargate tasks incur ongoing cost. See [costs](costs.md).
