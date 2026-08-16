@@ -51,6 +51,11 @@ oidc:
   # bootstrap creates app roles and emits them in the `roles` claim; the gateway
   # normalizes that claim into its group/policy context.
   groups_claim: roles
+  # These are Entra app-role values, not security-group object IDs. The Entra
+  # security groups are assigned to these roles on the enterprise application.
+  allowed_groups:
+    - ClaudeGateway.User
+    - ClaudeGateway.Admin
   # Entra issuer format: https://login.microsoftonline.com/<tenant-id>/v2.0
   # The default scopes include offline_access so disabled users lose access no
   # later than the session TTL when refresh fails.

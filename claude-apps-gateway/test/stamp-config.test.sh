@@ -41,6 +41,7 @@ if python3 - "${OUTPUT}" <<'PY' 2>/dev/null
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 assert d["oidc"]["groups_claim"] == "roles"
+assert d["oidc"]["allowed_groups"] == ["ClaudeGateway.User", "ClaudeGateway.Admin"]
 assert d["oidc"]["email_claim"] == ["email", "preferred_username"]
 assert d["admin"]["admin_groups"] == ["${GATEWAY_ADMIN_ROLE}"]
 assert d["auto_include_builtin_models"] is False

@@ -23,11 +23,27 @@ oidc:
   allowed_email_domains: [example.com]
   email_claim: [email, preferred_username]
   groups_claim: roles
+  allowed_groups:
+    - ClaudeGateway.User
+    - ClaudeGateway.Admin
 
 session:
   jwt_secret: ${GATEWAY_JWT_SECRET}
   ttl_hours: 1
 ```
+
+`groups_claim` tells the gateway which ID-token claim contains authorization
+membership. Its default, `groups`, expects the values emitted by an Entra group
+claim, which are normally security-group object IDs. This deployment instead
+sets `groups_claim: roles`, so `allowed_groups` contains the exact, case-sensitive
+**Value** strings of the Entra app roles—not their display names or GUIDs.
+
+The Entra security groups remain the membership containers: assign each group to
+the corresponding app role on the enterprise application. App-role values keep
+the gateway policy application-specific and stable, and avoid relying on Entra's
+group-claim token limits. Use the tenant-specific v2 issuer shown above; do not
+replace `<tenant-id>` with `common`, `organizations`, the domain name, or the
+application client ID.
 
 The operator's Azure CLI session is used only during deployment. End users do not
 need Azure CLI, AWS accounts, AWS IAM Identity Center assignments or AWS credentials.
