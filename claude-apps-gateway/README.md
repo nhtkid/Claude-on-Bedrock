@@ -25,9 +25,11 @@ The ALB must use at least two Availability Zone subnets, and an RDS DB subnet gr
 ```mermaid
 flowchart TB
   User["Laptop"] --> VPN["AWS Client VPN<br/>generated mutual TLS"]
-  DNS["Private Route 53 DNS"] --> ALB["Internal ALB<br/>two AZs required"]
+  DNS["Private Route 53 DNS"] --> ALB
 
   subgraph VPC["Dedicated VPC"]
+    ALB["Internal ALB<br/>inside VPC · spans both application subnets"]
+
     subgraph AZA["AZ A — active POC resources"]
       PubA["Public subnet A<br/>one NAT Gateway"]
       AppA["Application subnet A<br/>VPN association · tasks · endpoints"]
@@ -35,19 +37,26 @@ flowchart TB
     end
     subgraph AZB["AZ B — required network skeleton"]
       PubB["Public subnet B<br/>no NAT"]
-      AppB["Application subnet B<br/>ALB node"]
+      AppB["Application subnet B<br/>second ALB subnet"]
       DbB["Isolated DB subnet B<br/>DB subnet-group member"]
     end
+
+    ALB -->|"targets tasks"| AppA
+    ALB --- AppB
+    AppA --> DbA
+    AppA -->|"default route"| PubA
   end
 
   VPN --> AppA
-  ALB --> AppA
-  AppA --> DbA
   AppA -->|"private endpoint"| Bedrock["Amazon Bedrock<br/>AU profiles"]
-  AppA -->|"NAT: OIDC/JWKS"| Entra["Microsoft Entra ID"]
+  PubA -->|"NAT: OIDC/JWKS"| Entra["Microsoft Entra ID"]
 ```
 
 [AWS ALB documentation](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html) and [RDS VPC documentation](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_CreateDBInstance.html) describe those two-AZ requirements.
+
+The Client VPN endpoint and private hosted zone are regional managed resources
+associated with the VPC. Bedrock and Entra are external services. The internal
+ALB, its zonal nodes, and their network interfaces remain inside the VPC.
 
 ## Express and Advanced
 
